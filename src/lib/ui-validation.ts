@@ -17,6 +17,8 @@ const RU_MAP: Record<string, string> = {
   'importjson: invalid json': 'Некорректный JSON для импорта',
   'importjson: missing students/operations arrays': 'В файле нет учеников/операций',
   'group_name is required': 'Укажите название группы',
+  'reason label is required': 'Укажите название причины',
+  'reason label must be at most 40 characters': 'Название причины — не более 40 символов',
 };
 
 /** Русское сообщение для ошибок localRepo. Неизвестные — как есть. */
@@ -29,6 +31,8 @@ export function mapBusinessError(message: string): string {
   if (norm.startsWith('unknown reason_id')) return 'Причина не найдена';
   if (norm.startsWith('unknown group')) return 'Группа не найдена';
   if (norm.startsWith('group already exists')) return 'Такая группа уже есть';
+  if (norm.startsWith('reason already exists')) return 'Такая причина уже есть';
+  if (norm.startsWith('unknown reason:')) return 'Причина не найдена';
   if (norm.includes('cannot be used for')) return 'Причина не подходит для этой операции';
   if (norm.includes('group_name must be at most')) return 'Название группы — не более 10 символов';
   if (norm.includes('amount must be between')) return 'Сумма должна быть от 1 до 100 000 целым числом';
@@ -124,6 +128,63 @@ export function validateBirthDate(raw: string): string | null {
     return 'Некорректная дата';
   }
   if (d.getTime() > now.getTime()) return 'Дата рождения не может быть в будущем';
+  return null;
+}
+
+/* ==================== даты для ручного ввода (ДД.ММ.ГГГГ) ==================== */
+
+/** Маска ручного ввода: только цифры, точки после ДД и ММ, год жёстко 4 цифры. */
+export function maskDateInput(raw: string): string {
+  const d = raw.replace(/\D/g, '').slice(0, 8);
+  const dd = d.slice(0, 2);
+  const mm = d.slice(2, 4);
+  const yyyy = d.slice(4, 8);
+  let out = dd;
+  if (d.length > 2) out += '.' + mm;
+  if (d.length > 4) out += '.' + yyyy;
+  return out;
+}
+
+/**
+ * «ДД.ММ.ГГГГ» → ISO «ГГГГ-ММ-ДД». null если неполная/невозможная дата.
+ * Год 1900..текущий, месяц 1..12, день реален для месяца (30.02 — null),
+ * будущее — null. Пустая строка → null (поле необязательное — это не ошибка,
+ * а «не задано»; ошибку «допишите дату» показывает сам DateField).
+ */
+export function parseDisplayDate(text: string): string | null {
+  const v = text.trim();
+  if (v === '') return null;
+  const m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(v);
+  if (!m) return null;
+  const day = Number(m[1]);
+  const month = Number(m[2]);
+  const year = Number(m[3]);
+  const now = new Date();
+  if (year < 1900 || year > now.getFullYear()) return null;
+  if (month < 1 || month > 12) return null;
+  const d = new Date(year, month - 1, day);
+  if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return null;
+  if (d.getTime() > now.getTime()) return null;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${year}-${pad(month)}-${pad(day)}`;
+}
+
+/** ISO «ГГГГ-ММ-ДД» → «ДД.ММ.ГГГГ» для показа; мусор/пусто → как есть/пусто. */
+export function formatDisplayDate(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+  if (!m) return iso.trim() === '' ? '' : iso;
+  return `${m[3]}.${m[2]}.${m[1]}`;
+}
+
+/**
+ * Проверка даты рождения в формате ручного ввода (поле необязательное).
+ * null = ок (пусто или корректная дата), иначе RU-текст ошибки.
+ */
+export function validateDisplayBirthDate(raw: string): string | null {
+  const v = raw.trim();
+  if (v === '') return null;
+  if (!/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.test(v)) return 'Допишите дату полностью: ДД.ММ.ГГГГ';
+  if (parseDisplayDate(v) == null) return 'Некорректная дата';
   return null;
 }
 

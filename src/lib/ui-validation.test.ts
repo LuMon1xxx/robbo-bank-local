@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  formatDisplayDate,
   formatMSK,
   mapBusinessError,
+  maskDateInput,
+  parseDisplayDate,
   validateAmountRU,
   validateBirthDate,
+  validateDisplayBirthDate,
   validateOperationForm,
   validateStudentForm,
 } from './ui-validation';
@@ -57,6 +61,62 @@ describe('ui-validation RU-mapping', () => {
 
   it('unknown message passes through', () => {
     expect(mapBusinessError('какая-то другая ошибка')).toBe('какая-то другая ошибка');
+  });
+
+  it('reason CRUD errors -> по-русски', () => {
+    expect(mapBusinessError('reason label is required')).toContain('название причины');
+    expect(mapBusinessError('reason already exists: Хакатон')).toContain('уже есть');
+    expect(mapBusinessError('unknown reason: 999')).toContain('не найдена');
+  });
+});
+
+describe('ручной ввод даты (ДД.ММ.ГГГГ)', () => {
+  it('maskDateInput: цифры + точки, год обрезан до 4', () => {
+    expect(maskDateInput('')).toBe('');
+    expect(maskDateInput('1')).toBe('1');
+    expect(maskDateInput('15')).toBe('15');
+    expect(maskDateInput('150')).toBe('15.0');
+    expect(maskDateInput('15012')).toBe('15.01.2');
+    expect(maskDateInput('15012015')).toBe('15.01.2015');
+    expect(maskDateInput('15012015123')).toBe('15.01.2015');
+    expect(maskDateInput('15.01.2015')).toBe('15.01.2015');
+    expect(maskDateInput('1a5b0c1d2e0f1g5')).toBe('15.01.2015');
+  });
+
+  it('parseDisplayDate: корректные <-> ISO', () => {
+    expect(parseDisplayDate('')).toBeNull();
+    expect(parseDisplayDate('15.01.2015')).toBe('2015-01-15');
+    expect(parseDisplayDate('5.3.2020')).toBe('2020-03-05');
+    expect(parseDisplayDate('  01.09.2020  ')).toBe('2020-09-01');
+  });
+
+  it('parseDisplayDate: невозможные -> null', () => {
+    expect(parseDisplayDate('15.01.20')).toBeNull();
+    expect(parseDisplayDate('15.01.20151')).toBeNull();
+    expect(parseDisplayDate('32.01.2020')).toBeNull();
+    expect(parseDisplayDate('30.02.2024')).toBeNull();
+    expect(parseDisplayDate('15.13.2020')).toBeNull();
+    expect(parseDisplayDate('15.01.1899')).toBeNull();
+    expect(parseDisplayDate('2015-01-15')).toBeNull();
+    expect(parseDisplayDate('hello')).toBeNull();
+  });
+
+  it('parseDisplayDate: будущее -> null', () => {
+    const nextYear = new Date().getFullYear() + 1;
+    expect(parseDisplayDate(`01.01.${nextYear}`)).toBeNull();
+  });
+
+  it('formatDisplayDate: ISO -> ДД.ММ.ГГГГ', () => {
+    expect(formatDisplayDate('')).toBe('');
+    expect(formatDisplayDate('2015-01-15')).toBe('15.01.2015');
+    expect(formatDisplayDate('мусор')).toBe('мусор');
+  });
+
+  it('validateDisplayBirthDate: пусто/null-ошибки по-русски', () => {
+    expect(validateDisplayBirthDate('')).toBeNull();
+    expect(validateDisplayBirthDate('15.01.2015')).toBeNull();
+    expect(validateDisplayBirthDate('15.01.20')).toContain('Допишите');
+    expect(validateDisplayBirthDate('30.02.2024')).toContain('Некорректная');
   });
 });
 

@@ -3,7 +3,9 @@ import { Toaster, toast as sonnerToast } from 'sonner';
 import {
   Users,
   Layers,
+  Tag,
   BarChart3,
+  History,
   Settings,
   PanelLeftClose,
   PanelLeftOpen,
@@ -17,10 +19,11 @@ import { GroupsPage } from './components/GroupsPage';
 import { ReportsPage } from './components/ReportsPage';
 import { BackupButtons } from './components/BackupButtons';
 import { StudentCard } from './components/StudentCard';
-import { QuickOperationDialog } from './components/QuickOperationDialog';
 import { OperationDialog } from './components/OperationDialog';
 import { ArchiveDialog, StudentFormDialog } from './components/StudentFormDialog';
 import { SettingsPage } from './components/SettingsPage';
+import { VersionsPage } from './components/VersionsPage';
+import { ReasonsPage } from './components/ReasonsPage';
 import ThemeToggle from './components/ThemeToggle';
 
 /** Учитель один (решение: второго убираем, выбор не нужен). */
@@ -48,19 +51,23 @@ function initialsOf(name: string): string {
     .toUpperCase();
 }
 
-type Tab = 'students' | 'groups' | 'reports' | 'settings';
+type Tab = 'students' | 'groups' | 'reasons' | 'reports' | 'versions' | 'settings';
 
 const NAV: { id: Tab; label: string; icon: typeof Users }[] = [
   { id: 'students', label: 'Ученики', icon: Users },
   { id: 'groups', label: 'Группы', icon: Layers },
+  { id: 'reasons', label: 'Причины', icon: Tag },
   { id: 'reports', label: 'Отчёты', icon: BarChart3 },
+  { id: 'versions', label: 'Версии', icon: History },
   { id: 'settings', label: 'Настройки', icon: Settings },
 ];
 
 const TITLES: Record<Tab, string> = {
   students: 'Ученики',
   groups: 'Группы',
+  reasons: 'Причины операций',
   reports: 'Отчёты',
+  versions: 'Версии и обновления',
   settings: 'Настройки',
 };
 
@@ -72,8 +79,7 @@ export default function App() {
   const [toast, setToast] = useState<ToastData | null>(null);
 
   const [cardId, setCardId] = useState<string | null>(null);
-  const [quickStudent, setQuickStudent] = useState<Student | null>(null);
-  const [fullStudent, setFullStudent] = useState<Student | null>(null);
+  const [operateStudent, setOperateStudent] = useState<Student | null>(null);
   const [formStudent, setFormStudent] = useState<Student | null | undefined>(undefined);
   const [archiveReq, setArchiveReq] = useState<{ student: Student; mode: 'archive' | 'restore' } | null>(null);
 
@@ -112,8 +118,11 @@ export default function App() {
   const closeToast = useCallback(() => setToast(null), []);
 
   // Автопроверка обновлений: при запуске + раз в полдня (см. updater.ts).
-  // Учителю ничего делать не надо: новая версия качается сама,
+  // Автоскачивание ВКЛ (по умолчанию): новая версия качается сама,
   // остаётся только нажать «Перезапустить» в уведомлении.
+  // Автоскачивание ВЫКЛ (тумблер во вкладке «Версии»): только сообщаем
+  // о новой версии, ничего не качаем — ставит учитель вручную.
+  // Настройка перечитывается каждый тик — тумблер работает без перезапуска.
   useEffect(() => {
     let stop: (() => void) | undefined;
     void (async () => {
@@ -130,6 +139,16 @@ export default function App() {
                   void relaunchApp().catch(() =>
                     showToast('Не удалось перезапустить — закройте и откройте вручную', null),
                   ),
+              },
+            });
+          },
+          onAvailable: (version) => {
+            sonnerToast.info(`Вышла новая версия ${version}`, {
+              description: 'Автоскачивание выключено — открой вкладку «Версии», чтобы поставить вручную.',
+              duration: 60_000,
+              action: {
+                label: 'Открыть Версии',
+                onClick: () => setTab('versions'),
               },
             });
           },
@@ -257,9 +276,9 @@ export default function App() {
             {tab === 'students' && (
               <StudentsPage
                 version={version}
+                authorName={teacher}
                 onOpenCard={(st) => setCardId(st.id)}
-                onQuickOp={setQuickStudent}
-                onFullOp={setFullStudent}
+                onOperate={setOperateStudent}
                 onEdit={(st) => setFormStudent(st)}
                 onArchive={(student, mode) => setArchiveReq({ student, mode })}
                 onCreate={() => setFormStudent(null)}
@@ -270,9 +289,11 @@ export default function App() {
             {tab === 'groups' && (
               <GroupsPage version={version} authorName={teacher} onChanged={refresh} onToast={(m) => showToast(m, null)} />
             )}
+            {tab === 'reasons' && <ReasonsPage onToast={(m) => showToast(m, null)} />}
             {tab === 'reports' && (
               <ReportsPage version={version} onChanged={refresh} onToast={(m) => showToast(m, null)} />
             )}
+            {tab === 'versions' && <VersionsPage onToast={(m) => showToast(m, null)} />}
             {tab === 'settings' && <SettingsPage onToast={(m) => showToast(m, null)} />}
           </div>
         </main>
@@ -285,25 +306,15 @@ export default function App() {
           onClose={() => setCardId(null)}
           onChanged={refresh}
           onDone={showToast}
-          onQuickOp={(st) => setQuickStudent(st)}
-          onFullOp={(st) => setFullStudent(st)}
+          onOperate={setOperateStudent}
           onEdit={(st) => setFormStudent(st)}
         />
       )}
-      {quickStudent && (
-        <QuickOperationDialog
-          student={quickStudent}
-          authorName={teacher}
-          onClose={() => setQuickStudent(null)}
-          onChanged={refresh}
-          onDone={showToast}
-        />
-      )}
-      {fullStudent && (
+      {operateStudent && (
         <OperationDialog
-          student={fullStudent}
+          student={operateStudent}
           authorName={teacher}
-          onClose={() => setFullStudent(null)}
+          onClose={() => setOperateStudent(null)}
           onChanged={refresh}
           onDone={showToast}
         />

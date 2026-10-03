@@ -18,7 +18,7 @@
  * и никуда не лезет (ни одного сетевого запроса).
  */
 
-export const APP_VERSION = '0.1.6';
+export const APP_VERSION = '0.1.7';
 
 /** Переключить в true после настройки ключа и endpoint (см. выше). */
 export const UPDATE_CONFIGURED = true;
@@ -165,6 +165,13 @@ export interface ChangelogEntry {
  */
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '0.1.7',
+    date: '3 октября 2026',
+    title: 'Ученики и группы: редизайн, раздел «Причины»',
+    notes:
+      'Один диалог «Начислить/списать» вместо двух. Ученики: аватарки, сортировка (должники сверху), итоги, шаблон Excel, поиск по ФИО и группе, галочки с массовыми действиями (начислить, перенести, в архив). Группы: карточки со статистикой вместо чипсов, фильтр «Без группы», подтверждение снятия с группы. Новый раздел «Причины»: свои названия, суммы, вкл/выкл. Дата рождения: ввод цифрами с маской и календарь. Отдельная вкладка «Версии» с тумблером автоскачивания.',
+  },
+  {
     version: '0.1.6',
     date: '26 сентября 2026',
     title: 'Крестик закрывает, автобэкап пишется',
@@ -208,28 +215,114 @@ export const CHANGELOG: ChangelogEntry[] = [
   },
 ];
 
+/** Репозиторий релизов (для кнопок «Страница релиза» у старых версий). */
+export const RELEASES_REPO = 'LuMon1xxx/robbo-bank-local';
+
+/** Все релизы списком. */
+export const RELEASES_URL = `https://github.com/${RELEASES_REPO}/releases`;
+
+/** Страница конкретного релиза по версии (без префикса v тоже сработает). */
+export function getReleaseUrl(version: string): string {
+  const v = version.trim().replace(/^[vV=]/, '');
+  return `https://github.com/${RELEASES_REPO}/releases/tag/v${v}`;
+}
+
+/**
+ * Открыть URL релиза в браузере пользователя.
+ * В Tauri — через opener-плагин (системный браузер),
+ * в обычном браузере — новая вкладка.
+ */
+export async function openReleasePage(url: string): Promise<void> {
+  try {
+    const { openUrl } = await import('@tauri-apps/plugin-opener');
+    await openUrl(url);
+  } catch {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
+/* ==================== настройка автоскачивания ==================== */
+
+export interface UpdaterPrefs {
+  /**
+   * true (по умолчанию) — как раньше: проверка + тихое скачивание,
+   * учителю остаётся только перезапустить.
+   * false — только проверка: при найденной версии зовём onAvailable,
+   * ничего само не качается, ставит учитель вручную из вкладки «Версии».
+   */
+  autoDownload: boolean;
+}
+
+export const UPDATER_PREFS_KEY = 'robbo.updater.prefs';
+
+export const DEFAULT_UPDATER_PREFS: UpdaterPrefs = { autoDownload: true };
+
+/** Прочитать настройку (мусор/отсутствие → дефолт «включено»). */
+export function loadUpdaterPrefs(): UpdaterPrefs {
+  if (typeof window === 'undefined') return { ...DEFAULT_UPDATER_PREFS };
+  try {
+    const raw = localStorage.getItem(UPDATER_PREFS_KEY);
+    if (!raw) return { ...DEFAULT_UPDATER_PREFS };
+    const parsed = JSON.parse(raw) as Partial<UpdaterPrefs>;
+    return {
+      autoDownload: parsed.autoDownload === false ? false : true,
+    };
+  } catch {
+    return { ...DEFAULT_UPDATER_PREFS };
+  }
+}
+
+export function saveUpdaterPrefs(prefs: UpdaterPrefs): void {
+  localStorage.setItem(UPDATER_PREFS_KEY, JSON.stringify(prefs));
+}
+
 export interface AutoUpdaterEvents {
   /** Новая версия скачалась и готова — нужен перезапуск. */
   onDownloaded?: (version: string) => void;
+  /**
+   * Найдена новая версия, но автоскачивание выключено —
+   * ничего не качаем, только сообщаем (тумблер в «Версиях»).
+   */
+  onAvailable?: (version: string) => void;
   /** Тихие ошибки фона (показывать не надо, только для лога). */
   onError?: (message: string) => void;
 }
 
+export interface AutoUpdaterOptions {
+  /**
+   * Переопределение настройки на один запуск (для тестов).
+   * По умолчанию каждый тик перечитывает loadUpdaterPrefs(),
+   * поэтому тумблер применяется без перезапуска приложения.
+   */
+  autoDownload?: boolean;
+}
+
 /**
  * Автопроверка обновлений: сразу при запуске + потом по таймеру
- * (UPDATE_CHECK_INTERVAL_MS). Найденное обновление тихо качается само,
- * учителю остаётся только перезапустить по кнопке из onDownloaded.
+ * (UPDATE_CHECK_INTERVAL_MS).
+ * - автоскачивание ВКЛ: найденное обновление тихо качается само,
+ *   учителю остаётся только перезапустить (onDownloaded);
+ * - автоскачивание ВЫКЛ: только проверка, о новой версии сообщаем
+ *   через onAvailable, ничего не качаем.
  * Возвращает функцию остановки (для размонтирования).
  * Пока UPDATE_CONFIGURED === false — ничего не делает.
  */
-export function startAutoUpdater(events: AutoUpdaterEvents = {}): () => void {
+export function startAutoUpdater(
+  events: AutoUpdaterEvents = {},
+  options: AutoUpdaterOptions = {},
+): () => void {
   if (!UPDATE_CONFIGURED) return () => {};
   let stopped = false;
   async function tick() {
     try {
+      const autoDownload = options.autoDownload ?? loadUpdaterPrefs().autoDownload;
       const st = await checkForUpdates();
       if (stopped) return;
       if (st.status === 'available') {
+        if (!autoDownload) {
+          events.onAvailable?.(st.version);
+          return;
+        }
         const done = await downloadAndInstallUpdate();
         if (stopped) return;
         if (done.status === 'ready') events.onDownloaded?.(done.version);

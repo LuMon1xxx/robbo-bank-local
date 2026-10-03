@@ -133,6 +133,20 @@ export interface LocalRepo {
   bulkAccrual(items: BulkAccrualItem[]): Operation[];
   listOperations(filter?: { student_id?: string; op_type?: OpType }): Operation[];
   listReasons(): ReasonTemplate[];
+  /** Причины из UI: создать (id = max+1). */
+  createReason(input: { label: string; kind: ReasonKind; default_amount: number }): ReasonTemplate;
+  /** Причины из UI: название/вид/сумма (история старых операций не трогается). */
+  updateReason(id: number, input: { label: string; kind: ReasonKind; default_amount: number }): ReasonTemplate;
+  /** Причины из UI: показать/скрыть в диалогах (is_active). */
+  setReasonActive(id: number, is_active: boolean): ReasonTemplate;
+  /**
+   * Причины из UI: удалить только неиспользуемую.
+   * Если есть операции или пресеты с этим reason_id — кидает ValidationError
+   * (такую можно лишь выключить через setReasonActive).
+   */
+  deleteReason(id: number): void;
+  /** Сколько операций и пресетов ссылаются на причину (для UI/гарда). */
+  reasonUsage(id: number): { operations: number; presets: number };
   /** WP4: шаблоны операций (пресеты быстрого начисления). */
   listPresets(): OperationPreset[];
   createPreset(input: { label: string; amount: number; reason_id?: number | null }): OperationPreset;
@@ -179,6 +193,11 @@ export class ValidationError extends Error {
 // Seed data (mirrors schema.sql seeds; used by every adapter)
 // ---------------------------------------------------------------------------
 
+/**
+ * Таблица teachers — резерв/совместимость (UI её не использует: автор
+ * операций — свободный текст, в App фиксирован 'Учитель').
+ * Обе строки оставлены, чтобы старые базы/снапшоты не мигрировать.
+ */
 const SEED_TEACHERS: Teacher[] = [
   { id: 1, name: 'Учитель 1' },
   { id: 2, name: 'Учитель 2' },
@@ -218,8 +237,9 @@ function seededState(): DbState {
 }
 
 // ---------------------------------------------------------------------------
-// Storage adapter (localStorage with in-memory fallback)
-// TODO TAURI: replace with tauri-plugin-sql Database adapter.
+// Storage adapter (localStorage with in-memory fallback).
+// В Tauri долговременность даёт внешний флашер: tauriBootstrap ставит
+// setExternalFlusher((s) => queueFlush(db, s)) — запись уходит и в SQLite.
 // ---------------------------------------------------------------------------
 
 export const STORAGE_KEY = 'robbo-bank-local:v1';
@@ -363,6 +383,12 @@ function assertGroupSchedule(schedule: { weekday?: string; time?: string }): {
     throw new ValidationError('group time must be HH:MM');
   }
   return { weekday, time };
+}
+
+function assertReasonKind(kind: unknown): asserts kind is ReasonKind {
+  if (kind !== 'accrual' && kind !== 'write_off' && kind !== 'any') {
+    throw new ValidationError('reason kind must be accrual, write_off or any');
+  }
 }
 
 function findReason(reasons: ReasonTemplate[], reason_id: number | null): ReasonTemplate {
@@ -793,6 +819,68 @@ export function createLocalRepo(): LocalRepo {
 
     listReasons(): ReasonTemplate[] {
       return state.reasons.map((r) => ({ ...r }));
+    },
+
+    createReason(input: { label: string; kind: ReasonKind; default_amount: number }): ReasonTemplate {
+      const label = (input.label ?? '').trim();
+      if (label.length === 0) throw new ValidationError('reason label is required');
+      if (label.length > 40) throw new ValidationError('reason label must be at most 40 characters');
+      assertReasonKind(input.kind);
+      assertAmount(input.default_amount);
+      if (state.reasons.some((r) => r.label.toLowerCase() === label.toLowerCase())) {
+        throw new ValidationError(`reason already exists: ${label}`);
+      }
+      const id = state.reasons.reduce((m, r) => Math.max(m, r.id), 0) + 1;
+      const reason: ReasonTemplate = { id, label, kind: input.kind, default_amount: input.default_amount, is_active: true };
+      state.reasons.push(reason);
+      persist();
+      return { ...reason };
+    },
+
+    updateReason(id: number, input: { label: string; kind: ReasonKind; default_amount: number }): ReasonTemplate {
+      const r = state.reasons.find((x) => x.id === id);
+      if (!r) throw new ValidationError(`unknown reason: ${id}`);
+      const label = (input.label ?? '').trim();
+      if (label.length === 0) throw new ValidationError('reason label is required');
+      if (label.length > 40) throw new ValidationError('reason label must be at most 40 characters');
+      assertReasonKind(input.kind);
+      assertAmount(input.default_amount);
+      if (state.reasons.some((x) => x.id !== id && x.label.toLowerCase() === label.toLowerCase())) {
+        throw new ValidationError(`reason already exists: ${label}`);
+      }
+      r.label = label;
+      r.kind = input.kind;
+      r.default_amount = input.default_amount;
+      persist();
+      return { ...r };
+    },
+
+    setReasonActive(id: number, is_active: boolean): ReasonTemplate {
+      const r = state.reasons.find((x) => x.id === id);
+      if (!r) throw new ValidationError(`unknown reason: ${id}`);
+      r.is_active = is_active;
+      persist();
+      return { ...r };
+    },
+
+    deleteReason(id: number): void {
+      const idx = state.reasons.findIndex((x) => x.id === id);
+      if (idx === -1) throw new ValidationError(`unknown reason: ${id}`);
+      const usage = this.reasonUsage(id);
+      if (usage.operations > 0 || usage.presets > 0) {
+        throw new ValidationError(
+          `reason is in use: operations=${usage.operations}, presets=${usage.presets}`,
+        );
+      }
+      state.reasons.splice(idx, 1);
+      persist();
+    },
+
+    reasonUsage(id: number): { operations: number; presets: number } {
+      return {
+        operations: state.operations.filter((o) => o.reason_id === id).length,
+        presets: state.presets.filter((p) => p.reason_id === id).length,
+      };
     },
 
     exportJson(): string {

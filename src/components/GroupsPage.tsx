@@ -40,6 +40,7 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
   const [moveTarget, setMoveTarget] = useState<{ id: string; fullName: string; from: string } | null>(null);
   const [moveValue, setMoveValue] = useState('');
   const [moveNew, setMoveNew] = useState(false);
+  const [ungroupTarget, setUngroupTarget] = useState<{ id: string; fullName: string; from: string } | null>(null);
 
   // version в зависимостях: localRepo не реактивен, пересчёт по bump из App.
   const groups = useMemo(() => {
@@ -58,12 +59,32 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
     return students
-      .filter((s) => (selectedGroup ? s.group_name === selectedGroup : true))
+      .filter((s) =>
+        selectedGroup === '__ungrouped'
+          ? !s.group_name
+          : selectedGroup
+            ? s.group_name === selectedGroup
+            : true,
+      )
       .filter((s) => (q ? s.full_name.toLowerCase().includes(q) : true))
       .sort((a, b) => a.full_name.localeCompare(b.full_name, 'ru'));
   }, [students, selectedGroup, search]);
 
   const ungrouped = useMemo(() => students.filter((s) => !s.group_name), [students]);
+
+  /** Статистика по группам: ученики · должники · Σ балансов. */
+  const groupStats = useMemo(() => {
+    const m = new Map<string, { count: number; debtors: number; sum: number }>();
+    for (const s of students) {
+      if (!s.group_name) continue;
+      const cur = m.get(s.group_name) ?? { count: 0, debtors: 0, sum: 0 };
+      cur.count += 1;
+      if (s.balance < 0) cur.debtors += 1;
+      cur.sum += s.balance;
+      m.set(s.group_name, cur);
+    }
+    return m;
+  }, [students]);
 
   function toggle(id: string) {
     setSelectedIds((prev) => {
@@ -100,17 +121,6 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
   return (
     <div>
       <Card className="mb-3 flex flex-wrap items-end gap-2 p-3">
-        <Label className="min-w-40 flex-1 text-xs text-[var(--color-muted-fg)]">
-          Группа
-          <Select value={selectedGroup} onChange={(e) => { setSelectedGroup(e.target.value); setSelectedIds(new Set()); }} className="mt-1">
-            <option value="">Все группы</option>
-            {groups.map((g) => (
-              <option key={g.name} value={g.name}>
-                {g.name} ({g.count})
-              </option>
-            ))}
-          </Select>
-        </Label>
         <Label className="min-w-44 flex-[2] text-xs text-[var(--color-muted-fg)]">
           Поиск ученика
           <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Фамилия…" className="mt-1" />
@@ -127,50 +137,84 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
 
       <Card className="mb-3 p-3">
         <div className="mb-2 text-[13px] font-bold text-[var(--color-fg)]">Группы ({groups.length})</div>
-        {groups.length === 0 ? (
+        {groups.length === 0 && ungrouped.length === 0 ? (
           <p className="text-[13px] text-[var(--color-muted-fg)]">Групп пока нет — создайте первую кнопкой «+ Группа».</p>
         ) : (
-          <div className="flex flex-wrap gap-1.5">
+          <div className="grid gap-1.5 sm:grid-cols-2 xl:grid-cols-3">
             <button
               type="button"
               onClick={() => { setSelectedGroup(''); setSelectedIds(new Set()); }}
               aria-pressed={selectedGroup === ''}
               data-testid="group-chip-all"
+              title="Показать всех учеников"
               className={cn(
-                'inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--color-border-color)] px-2.5 py-1 text-[13px] font-bold text-[var(--color-fg)]',
-                selectedGroup === '' && 'bg-[var(--color-primary-100)]',
+                'cursor-pointer rounded-[var(--radius-m)] border border-[var(--color-border-color)] px-2.5 py-2 text-left',
+                selectedGroup === '' && 'border-[var(--color-primary-500)] bg-[var(--color-primary-100)]/50',
               )}
             >
-              Все группы
+              <div className="text-[13px] font-bold text-[var(--color-fg)]">
+                Все группы <span className="money-num font-semibold text-[var(--color-muted-fg)]">{students.length}</span>
+              </div>
+              <div className="text-[11px] text-[var(--color-muted-fg)]">нажмите, чтобы показать всех</div>
             </button>
-            {groups.map((g) => (
-              <span
-                key={g.name}
+            {groups.map((g) => {
+              const st = groupStats.get(g.name) ?? { count: 0, debtors: 0, sum: 0 };
+              const schedule = formatGroupSchedule(g);
+              const selected = selectedGroup === g.name;
+              return (
+                <div
+                  key={g.name}
+                  data-testid={`group-card-${g.name}`}
+                  className={cn(
+                    'rounded-[var(--radius-m)] border border-[var(--color-border-color)] px-2.5 py-2',
+                    selected && 'border-[var(--color-primary-500)] bg-[var(--color-primary-100)]/50',
+                  )}
+                >
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => { setSelectedGroup(selected ? '' : g.name); setSelectedIds(new Set()); }}
+                      aria-pressed={selected}
+                      title={schedule ? `Занятия: ${schedule}. Нажмите, чтобы показать состав` : 'Нажмите, чтобы показать состав'}
+                      data-testid={`group-show-${g.name}`}
+                      className="min-w-0 flex-1 cursor-pointer bg-transparent text-left"
+                    >
+                      <span className="text-[13px] font-bold text-[var(--color-fg)]">
+                        {g.name} <span className="money-num font-semibold text-[var(--color-muted-fg)]">{st.count}</span>
+                      </span>
+                      <span className="block truncate text-[11px] text-[var(--color-muted-fg)]">
+                        {[schedule, `долг: ${st.debtors}`, `Σ ${st.sum}`].filter(Boolean).join(' · ')}
+                      </span>
+                    </button>
+                    <Button type="button" variant="ghost" size="icon-xs" title="Переименовать" onClick={() => { setRenameTarget(g.name); setRenameValue(g.name); setRenameWeekday(g.weekday); setRenameTime(g.time); }}>
+                      <Pencil className="size-3" aria-hidden="true" />
+                    </Button>
+                    <Button type="button" variant="ghost" size="icon-xs" title="Удалить группу" onClick={() => setDeleteTarget(g.name)}>
+                      <X className="size-3" aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+            {ungrouped.length > 0 && (
+              <button
+                type="button"
+                onClick={() => { setSelectedGroup(selectedGroup === '__ungrouped' ? '' : '__ungrouped'); setSelectedIds(new Set()); }}
+                aria-pressed={selectedGroup === '__ungrouped'}
+                data-testid="group-ungrouped"
+                title="Показать учеников без группы"
                 className={cn(
-                  'inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border-color)] py-1 pr-1.5 pl-2.5 text-[13px]',
-                  selectedGroup === g.name && 'bg-[var(--color-primary-100)]',
+                  'cursor-pointer rounded-[var(--radius-m)] border border-dashed border-[var(--color-border-color)] px-2.5 py-2 text-left',
+                  selectedGroup === '__ungrouped' && 'border-[var(--color-primary-500)] bg-[var(--color-primary-100)]/50',
                 )}
               >
-                <button
-                  type="button"
-                  onClick={() => { setSelectedGroup(selectedGroup === g.name ? '' : g.name); setSelectedIds(new Set()); }}
-                  title={formatGroupSchedule(g) ? `Занятия: ${formatGroupSchedule(g)}. Нажмите, чтобы показать состав` : 'Показать состав'}
-                  className="cursor-pointer bg-transparent text-[13px] font-bold text-[var(--color-fg)]"
-                >
-                  {g.name}{formatGroupSchedule(g) ? ` · ${formatGroupSchedule(g)}` : ''} · {g.count}
-                </button>
-                <Button type="button" variant="ghost" size="icon-xs" title="Переименовать" onClick={() => { setRenameTarget(g.name); setRenameValue(g.name); setRenameWeekday(g.weekday); setRenameTime(g.time); }}>
-                  <Pencil className="size-3" aria-hidden="true" />
-                </Button>
-                <Button type="button" variant="ghost" size="icon-xs" title="Удалить группу" onClick={() => setDeleteTarget(g.name)}>
-                  <X className="size-3" aria-hidden="true" />
-                </Button>
-              </span>
-            ))}
+                <div className="text-[13px] font-bold text-[var(--color-fg)]">
+                  Без группы <span className="money-num font-semibold text-[var(--color-muted-fg)]">{ungrouped.length}</span>
+                </div>
+                <div className="text-[11px] text-[var(--color-muted-fg)]">нажмите, чтобы показать</div>
+              </button>
+            )}
           </div>
-        )}
-        {ungrouped.length > 0 && (
-          <p className="mt-2 text-xs text-[var(--color-muted-fg)]">Без группы: {ungrouped.length}</p>
         )}
       </Card>
 
@@ -190,7 +234,7 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
             <table className="w-full border-collapse text-sm">
               <tbody>
                 {visible.map((s) => (
-                  <tr key={s.id} className="border-t border-[var(--color-border-color)] first:border-t-0">
+                  <tr key={s.id} className="border-t border-[var(--color-border-color)] first:border-t-0 hover:bg-[var(--color-muted-fg)]/5">
                     <td className="w-8 px-3 py-2">
                       <input type="checkbox" checked={selectedIds.has(s.id)} onChange={() => toggle(s.id)} aria-label={`Выбрать ${s.full_name}`} />
                     </td>
@@ -210,7 +254,7 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
                         Перенос
                       </Button>
                       {s.group_name && (
-                        <Button type="button" variant="ghost" size="sm" title="Убрать из группы" onClick={() => run(() => localRepo.removeGroupMember(s.id), `«${s.full_name}» убран из группы`)}>
+                        <Button type="button" variant="ghost" size="sm" title="Убрать из группы" onClick={() => setUngroupTarget({ id: s.id, fullName: s.full_name, from: s.group_name })}>
                           Убрать
                         </Button>
                       )}
@@ -235,7 +279,7 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
       )}
 
       {createOpen && (
-        <Modal title="Новая группа" subtitle="Название — до 10 символов, расписание — по желанию" onClose={() => setCreateOpen(false)} maxWidth={400}>
+        <Modal title="Новая группа" subtitle="Название — до 10 символов, расписание — по желанию" onClose={() => setCreateOpen(false)} maxWidth={400} autoFocusField>
           <Label className="text-xs text-[var(--color-muted-fg)]">
             Название
             <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Например: А-1" maxLength={10} className="mt-1" data-testid="group-new-name" />
@@ -275,7 +319,7 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
       )}
 
       {renameTarget && (
-        <Modal title={`Переименовать «${renameTarget}»`} onClose={() => setRenameTarget(null)} maxWidth={400}>
+        <Modal title={`Переименовать «${renameTarget}»`} onClose={() => setRenameTarget(null)} maxWidth={400} autoFocusField>
           <Label className="text-xs text-[var(--color-muted-fg)]">
             Название
             <Input value={renameValue} onChange={(e) => setRenameValue(e.target.value)} maxLength={10} className="mt-1" />
@@ -337,8 +381,29 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
         </Modal>
       )}
 
+      {ungroupTarget && (
+        <Modal title="Убрать из группы?" subtitle={`${ungroupTarget.fullName} · сейчас: ${ungroupTarget.from}`} onClose={() => setUngroupTarget(null)} maxWidth={400}>
+          <p className="text-sm">
+            «{ungroupTarget.fullName}» станет «без группы». Баланс и история сохранятся.
+          </p>
+          <div className="mt-3 flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setUngroupTarget(null)}>Отмена</Button>
+            <Button
+              type="button"
+              onClick={() => {
+                const t = ungroupTarget;
+                run(() => localRepo.removeGroupMember(t.id), `«${t.fullName}» убран из группы`);
+                setUngroupTarget(null);
+              }}
+            >
+              Убрать
+            </Button>
+          </div>
+        </Modal>
+      )}
+
       {moveTarget && (
-        <Modal title="Перенос ученика" subtitle={`${moveTarget.fullName} · сейчас: ${moveTarget.from || 'без группы'}`} onClose={() => { setMoveTarget(null); setMoveNew(false); }} maxWidth={420}>
+        <Modal title="Перенос ученика" subtitle={`${moveTarget.fullName} · сейчас: ${moveTarget.from || 'без группы'}`} onClose={() => { setMoveTarget(null); setMoveNew(false); }} maxWidth={420} autoFocusField>
           <Label className="text-xs text-[var(--color-muted-fg)]">
             Новая группа
             <Select

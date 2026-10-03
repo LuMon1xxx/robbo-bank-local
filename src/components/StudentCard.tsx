@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
-import { Pencil, Plus, Undo2, Zap } from 'lucide-react';
+import { Pencil, Undo2, Zap } from 'lucide-react';
 import { localRepo, type Operation, type Student } from '../lib/localRepo';
 import { filterHistoryOps, type HistoryOpTypeFilter } from '../lib/reports';
-import { formatMSK } from '../lib/ui-validation';
+import { formatDisplayDate, formatMSK } from '../lib/ui-validation';
 import { Modal } from './Modal';
 import { ReverseDialog } from './ReverseDialog';
 import { Button } from '../ui/button';
@@ -24,13 +24,12 @@ interface StudentCardProps {
   onClose: () => void;
   onChanged: () => void;
   onDone: (message: string, opId: string | null) => void;
-  onQuickOp: (student: Student) => void;
-  onFullOp: (student: Student) => void;
+  onOperate: (student: Student) => void;
   onEdit: (student: Student) => void;
 }
 
 /** Карточка ученика: баланс + история операций с отменой. */
-export function StudentCard({ studentId, authorName, onClose, onChanged, onDone, onQuickOp, onFullOp, onEdit }: StudentCardProps) {
+export function StudentCard({ studentId, authorName, onClose, onChanged, onDone, onOperate, onEdit }: StudentCardProps) {
   const [page, setPage] = useState(0);
   const [reverseOp, setReverseOp] = useState<Operation | null>(null);
   const [query, setQuery] = useState('');
@@ -106,11 +105,8 @@ export function StudentCard({ studentId, authorName, onClose, onChanged, onDone,
           <span className="flex-1" />
           {!archived && (
             <>
-              <Button type="button" variant="secondary" size="icon-sm" onClick={() => onQuickOp(student)} title="Быстрое начисление в 2 клика">
+              <Button type="button" variant="secondary" size="icon-sm" onClick={() => onOperate(student)} title="Начислить / списать">
                 <Zap className="size-3.5" aria-hidden="true" />
-              </Button>
-              <Button type="button" variant="secondary" size="icon-sm" onClick={() => onFullOp(student)} title="Начислить / списать">
-                <Plus className="size-3.5" aria-hidden="true" />
               </Button>
             </>
           )}
@@ -121,7 +117,7 @@ export function StudentCard({ studentId, authorName, onClose, onChanged, onDone,
 
         {(student.parent_phone || student.birth_date) && (
           <p className="mt-0 mb-2 text-xs text-[var(--color-muted-fg)]">
-            {[student.parent_phone, student.birth_date].filter(Boolean).join(' · ')}
+            {[student.parent_phone, formatDisplayDate(student.birth_date)].filter(Boolean).join(' · ')}
           </p>
         )}
 
@@ -145,7 +141,7 @@ export function StudentCard({ studentId, authorName, onClose, onChanged, onDone,
                 setPage(0);
               }}
               aria-label="Тип операции"
-              className="w-36 shrink-0 [&>select]:h-8 [&>select]:text-[13px]"
+              className="w-36 shrink-0 [&>button]:h-8 [&>button]:text-[13px]"
             >
               <option value="all">Все типы</option>
               <option value="accrual">Начисления</option>

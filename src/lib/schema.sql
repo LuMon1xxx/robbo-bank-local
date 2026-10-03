@@ -73,6 +73,9 @@ CREATE TABLE IF NOT EXISTS operation_presets (
 );
 
 -- Seeds (idempotent: safe to re-run on every launch)
+-- NOTE: таблица teachers — резерв/совместимость (UI её не читает: автор
+-- операций — свободный текст author_name, в приложении фиксирован 'Учитель').
+-- Обе строки оставлены ради старых баз, новые инсталляции их просто наследуют.
 INSERT INTO teachers (name) SELECT 'Учитель 1' WHERE NOT EXISTS (SELECT 1 FROM teachers WHERE name = 'Учитель 1');
 INSERT INTO teachers (name) SELECT 'Учитель 2' WHERE NOT EXISTS (SELECT 1 FROM teachers WHERE name = 'Учитель 2');
 

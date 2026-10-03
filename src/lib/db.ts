@@ -1,10 +1,11 @@
 /**
- * robbo-bank-local · db entrypoint (WP0)
+ * robbo-bank-local · db entrypoint.
  *
- * TODO TAURI: initialise `tauri-plugin-sql` here and run
- * `src/lib/schema.sql` on first launch. Until then this module
- * re-exports the localStorage/in-memory LocalRepo from localRepo.ts
- * so WP1 screens can build against a stable interface.
+ * Синхронный источник правды — `localRepo` (память + localStorage).
+ * Долговременное хранение в Tauri — SQLite-файл `robbo.db` через
+ * `tauriBootstrap.bootStorage()` (схема `src/lib/schema.sql`,
+ * write-through-синхронизация `src/lib/sqliteSync.ts`, дебаунс-флаш 500мс).
+ * В браузере/dev — только localStorage ('browser-storage').
  */
 export * from './localRepo';
 export { localRepo as db } from './localRepo';

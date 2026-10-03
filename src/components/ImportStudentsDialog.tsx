@@ -129,11 +129,42 @@ export function ImportStudentsDialog({ onClose, onChanged, onDone }: ImportStude
   const okCount = report?.filter((r) => r.ok).length ?? 0;
   const failCount = report ? report.length - okCount : 0;
 
+  /** Шаблон .xlsx с правильными заголовками и примером строки. */
+  async function downloadTemplate() {
+    const { Workbook } = await import('exceljs');
+    const wb = new Workbook();
+    const ws = wb.addWorksheet('Ученики');
+    ws.addRow(['Фамилия', 'Имя', 'Отчество', 'Группа', 'Телефон', 'Дата рождения']);
+    ws.addRow(['Иванов', 'Иван', 'Иванович', 'А-1', '', '2015-01-01']);
+    const buf = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buf], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'shablon-ucheniki.xlsx';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   return (
     <Modal title="Импорт учеников из Excel" subtitle="Заголовки: Фамилия, Имя, Отчество, Группа, Телефон, Дата рождения" onClose={onClose} maxWidth={560}>
       <Button type="button" variant="outline" onClick={() => fileRef.current?.click()} className="w-full">
         <FileUp className="size-4" aria-hidden="true" />
         {parsing ? 'Читаем файл…' : fileName ? `📄 ${fileName}` : 'Выбрать файл .xlsx'}
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={() => void downloadTemplate()}
+        className="mt-1 w-full text-xs"
+        data-testid="import-template"
+      >
+        Скачать шаблон таблицы
       </Button>
       <input
         ref={fileRef}

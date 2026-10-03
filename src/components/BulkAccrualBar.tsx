@@ -1,5 +1,4 @@
-import { useMemo, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { localRepo } from '../lib/localRepo';
 import { parseAmountText } from '../lib/ui-validation';
 import { Button } from '../ui/button';
@@ -14,12 +13,14 @@ interface BulkAccrualBarProps {
   onDone: (message: string) => void;
   onError: (message: string) => void;
   onApplied: () => void;
+  /** Дополнительные кнопки справа (ученики: перенести, в архив). */
+  extraActions?: ReactNode;
 }
 
 /**
  * BulkAccrualBar: выбор чекбоксами выше → причина + сумма → Подтвердить (all-or-nothing).
  */
-export function BulkAccrualBar({ selectedIds, studentName, authorName, onDone, onError, onApplied }: BulkAccrualBarProps) {
+export function BulkAccrualBar({ selectedIds, studentName, authorName, onDone, onError, onApplied, extraActions }: BulkAccrualBarProps) {
   const reasons = useMemo(
     () => localRepo.listReasons().filter((r) => r.is_active && (r.kind === 'accrual' || r.kind === 'any')),
     [],
@@ -67,8 +68,9 @@ export function BulkAccrualBar({ selectedIds, studentName, authorName, onDone, o
   }
 
   return (
-    <div className="sticky bottom-0 z-[5] mt-3 flex flex-wrap items-end gap-2 rounded-[var(--radius-l)] border border-[var(--color-border-color)] bg-[var(--color-card-bg)] p-3 shadow-[var(--shadow-hover)]">
+    <div className="sticky bottom-0 z-[5] mt-3 flex flex-wrap items-end gap-2 rounded-[var(--radius-l)] border-2 border-[var(--color-primary-500)] bg-[var(--color-primary-100)]/40 p-3 shadow-[var(--shadow-hover)] ring-2 ring-[var(--color-primary-500)]/25 dark:bg-[var(--color-primary-800)]/25">
       <div className="w-full text-[13px] font-bold text-[var(--color-fg)]">
+        <span aria-hidden="true" className="mr-1.5 inline-block size-2 rounded-full bg-[var(--color-primary-500)]" />
         Выбрано: {selectedIds.length} · Начислить {selectedIds.length} × {amount ?? '—'} ={' '}
         {amount != null ? selectedIds.length * amount : '—'} монет (атомарно: всем или никому)
       </div>
@@ -101,9 +103,7 @@ export function BulkAccrualBar({ selectedIds, studentName, authorName, onDone, o
       <Button type="button" onClick={handleConfirm} disabled={submitting || selectedIds.length === 0}>
         {submitting ? 'Начисляем…' : 'Подтвердить'}
       </Button>
-      <Button type="button" variant="outline" size="icon" onClick={onApplied} title="Обновить список">
-        <RefreshCw className="size-4" aria-hidden="true" />
-      </Button>
+      {extraActions}
       {failedNames && failedNames.length > 0 && (
         <p className="w-full rounded-[var(--radius-m)] bg-[var(--color-danger-light)] px-2.5 py-2 text-xs text-[var(--color-danger-text)]">
           Отказано (ничего не начислено): {failedNames.slice(0, 5).join(', ')}

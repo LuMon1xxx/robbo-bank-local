@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { localRepo, type Student } from '../lib/localRepo';
-import { buildFullName, mapBusinessError, validateBirthDate, validateStudentForm } from '../lib/ui-validation';
+import { buildFullName, formatDisplayDate, mapBusinessError, parseDisplayDate, validateDisplayBirthDate, validateStudentForm } from '../lib/ui-validation';
 import { Modal } from './Modal';
+import { DateField } from './DateField';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -46,8 +47,8 @@ export function StudentFormDialog({ student, onClose, onChanged, onDone }: Stude
   });
   const resolvedGroup = groupSel;
   const [phone, setPhone] = useState(student?.parent_phone ?? '');
-  const [birth, setBirth] = useState(student?.birth_date ?? '');
-  const todayISO = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  // Дата в форме — текст ДД.ММ.ГГГГ, в базу уходит ISO (см. DateField).
+  const [birth, setBirth] = useState(() => formatDisplayDate(student?.birth_date ?? ''));
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -67,7 +68,7 @@ export function StudentFormDialog({ student, onClose, onChanged, onDone }: Stude
   function save(addMore: boolean) {
     if (submitting) return;
     const errs = validateStudentForm({ lastName, firstName, patronymic, group: resolvedGroup });
-    const birthErr = validateBirthDate(birth);
+    const birthErr = validateDisplayBirthDate(birth);
     if (birthErr) errs.birth = birthErr;
     setFieldErrors(errs);
     if (Object.keys(errs).length > 0) return;
@@ -83,7 +84,7 @@ export function StudentFormDialog({ student, onClose, onChanged, onDone }: Stude
           full_name: data.fullName,
           group_name: resolvedGroup.trim(),
           parent_phone: data.phone,
-          birth_date: birth,
+          birth_date: parseDisplayDate(birth) ?? '',
         });
         onChanged();
         onDone('Данные ученика обновлены', null);
@@ -96,7 +97,7 @@ export function StudentFormDialog({ student, onClose, onChanged, onDone }: Stude
           full_name: data.fullName,
           group_name: resolvedGroup.trim(),
           parent_phone: data.phone,
-          birth_date: birth,
+          birth_date: parseDisplayDate(birth) ?? '',
         });
         onChanged();
         onDone(`Ученик «${data.fullName}» добавлен`, null);
@@ -128,8 +129,16 @@ export function StudentFormDialog({ student, onClose, onChanged, onDone }: Stude
     </div>
   );
 
+  function onFieldsKeyDown(e: React.KeyboardEvent) {
+    if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
+      e.preventDefault();
+      save(false);
+    }
+  }
+
   return (
-    <Modal title={isEdit ? 'Редактировать ученика' : 'Новый ученик'} onClose={onClose}>
+    <Modal title={isEdit ? 'Редактировать ученика' : 'Новый ученик'} onClose={onClose} autoFocusField>
+      <div onKeyDown={onFieldsKeyDown}>
       {field('Фамилия', lastName, setLastName, { id: 'st-last' })}
       {field('Имя', firstName, setFirstName, { id: 'st-first' })}
       {field('Отчество', patronymic, setPatronymic, { id: 'st-patr' })}
@@ -160,9 +169,15 @@ export function StudentFormDialog({ student, onClose, onChanged, onDone }: Stude
       </div>
       {fieldErrors.group && <p className="mt-1 text-xs text-[var(--color-danger-text)]">{fieldErrors.group}</p>}
       {field('Телефон родителя', phone, setPhone, { id: 'st-phone' })}
-      {field('Дата рождения', birth, setBirth, { type: 'date', id: 'st-birth', max: todayISO })}
+      <div>
+        <Label className="mt-2 mb-1 block text-[13px] font-semibold" htmlFor="st-birth">
+          Дата рождения
+        </Label>
+        <DateField id="st-birth" value={birth} onChange={setBirth} testId="st-birth" />
+      </div>
       {fieldErrors.birth && <p className="mt-1 text-xs text-[var(--color-danger-text)]">{fieldErrors.birth}</p>}
       {inlineError && <p className="mt-2.5 rounded-[var(--radius-m)] bg-[var(--color-danger-light)] px-2.5 py-2 text-xs text-[var(--color-danger-text)]">{inlineError}</p>}
+      </div>
       <div className="mt-3.5 flex flex-wrap justify-end gap-2">
         <Button type="button" variant="outline" onClick={onClose}>
           Отмена
