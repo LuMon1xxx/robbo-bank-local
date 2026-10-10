@@ -1,8 +1,9 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { Download, Upload } from 'lucide-react';
 import { localRepo } from '../lib/localRepo';
 import { mapBusinessError } from '../lib/ui-validation';
 import { Button } from '../ui/button';
+import { RestoreConfirmDialog, type RestoreCounts } from './ConfirmDialog';
 
 interface BackupButtonsProps {
   compact?: boolean;
@@ -11,9 +12,27 @@ interface BackupButtonsProps {
   onError: (message: string) => void;
 }
 
+interface PendingRestore {
+  fileName: string;
+  text: string;
+  counts: RestoreCounts | null;
+}
+
+function countSnapshot(text: string): RestoreCounts | null {
+  try {
+    const parsed = JSON.parse(text) as { students?: unknown; operations?: unknown };
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (!Array.isArray(parsed.students) || !Array.isArray(parsed.operations)) return null;
+    return { students: parsed.students.length, operations: parsed.operations.length };
+  } catch {
+    return null;
+  }
+}
+
 /** Бэкап в топбаре: сохранить копию JSON / восстановить из JSON с подтверждением. */
 export function BackupButtons({ compact, onChanged, onToast, onError }: BackupButtonsProps) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const [pending, setPending] = useState<PendingRestore | null>(null);
 
   function save() {
     const blob = new Blob([localRepo.exportJson()], { type: 'application/json;charset=utf-8' });
@@ -28,21 +47,33 @@ export function BackupButtons({ compact, onChanged, onToast, onError }: BackupBu
     onToast('Копия JSON сохранена — положите её на флешку');
   }
 
-  async function restore(file: File | null) {
+  function resetFile() {
+    if (fileRef.current) fileRef.current.value = '';
+  }
+
+  async function onFilePicked(file: File | null) {
     if (!file) return;
     const text = await file.text();
-    if (!window.confirm(`Восстановить данные из «${file.name}»? Текущие данные будут заменены.`)) {
-      if (fileRef.current) fileRef.current.value = '';
-      return;
-    }
+    setPending({ fileName: file.name, text, counts: countSnapshot(text) });
+  }
+
+  function cancelRestore() {
+    setPending(null);
+    resetFile();
+  }
+
+  function confirmRestore() {
+    if (!pending) return;
+    const { text } = pending;
+    setPending(null);
     try {
-      localRepo.importJson(text);
+      const notes = localRepo.importJson(text);
       onChanged();
-      onToast('Данные восстановлены из JSON');
+      onToast(notes.length > 0 ? `Данные восстановлены из JSON. ${notes.join('; ')}` : 'Данные восстановлены из JSON');
     } catch (e) {
       onError(mapBusinessError(e instanceof Error ? e.message : 'Не удалось восстановить'));
     } finally {
-      if (fileRef.current) fileRef.current.value = '';
+      resetFile();
     }
   }
 
@@ -66,15 +97,23 @@ export function BackupButtons({ compact, onChanged, onToast, onError }: BackupBu
         title="Восстановить данные из файла-копии"
       >
         <Upload className="size-3.5" aria-hidden="true" />
-        {compact ? 'Restore' : 'Восстановить из JSON'}
+        {compact ? 'Восстановить…' : 'Восстановить из JSON'}
       </Button>
       <input
         ref={fileRef}
         type="file"
         accept=".json,application/json"
         className="hidden"
-        onChange={(e) => void restore(e.target.files?.[0] ?? null)}
+        onChange={(e) => void onFilePicked(e.target.files?.[0] ?? null)}
       />
+      {pending && (
+        <RestoreConfirmDialog
+          fileName={pending.fileName}
+          counts={pending.counts}
+          onConfirm={confirmRestore}
+          onCancel={cancelRestore}
+        />
+      )}
     </span>
   );
 }

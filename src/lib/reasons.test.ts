@@ -91,4 +91,40 @@ describe('reasons CRUD (раздел Причины)', () => {
     expect(repo2.listReasons()).toHaveLength(9);
     expect(repo2.listReasons().find((r) => r.id === 9)?.label).toBe('Хакатон');
   });
+
+  it('11. update: смена kind у используемой в операциях — запрет', () => {
+    const st = repo.createStudent({ full_name: 'Петров Пётр', first_name: 'Пётр', last_name: 'Петров' });
+    repo.addOperation({ student_id: st.id, op_type: 'accrual', amount: 20, reason_id: 4 });
+    expect(() =>
+      repo.updateReason(4, { label: 'Конкурс', kind: 'write_off', default_amount: 20 }),
+    ).toThrow(/kind cannot be changed while in use/);
+    expect(repo.listReasons().find((r) => r.id === 4)?.kind).toBe('accrual');
+  });
+
+  it('12. update: смена kind у используемой в пресетах — запрет', () => {
+    repo.createPreset({ label: 'Мой конкурс', amount: 20, reason_id: 4 });
+    expect(() =>
+      repo.updateReason(4, { label: 'Конкурс', kind: 'any', default_amount: 20 }),
+    ).toThrow(/kind cannot be changed while in use/);
+  });
+
+  it('13. update: смена kind у неиспользуемой — ок; label/сумма у используемой — свободно', () => {
+    const r = repo.createReason({ label: 'Временная', kind: 'accrual', default_amount: 5 });
+    const changed = repo.updateReason(r.id, {
+      label: 'Временная',
+      kind: 'write_off',
+      default_amount: 5,
+    });
+    expect(changed.kind).toBe('write_off');
+    // label и default_amount у используемой меняются свободно (kind тот же).
+    const st = repo.createStudent({ full_name: 'Сидоров Сидр' });
+    repo.addOperation({ student_id: st.id, op_type: 'accrual', amount: 20, reason_id: 4 });
+    const renamed = repo.updateReason(4, {
+      label: 'Суперконкурс',
+      kind: 'accrual',
+      default_amount: 50,
+    });
+    expect(renamed.label).toBe('Суперконкурс');
+    expect(renamed.default_amount).toBe(50);
+  });
 });

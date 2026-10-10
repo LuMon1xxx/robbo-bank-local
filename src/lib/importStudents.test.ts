@@ -4,7 +4,12 @@ import {
   hasName,
   mapHeaderCell,
   normalizeDate,
+  normalizeFullName,
+  previewStudentImport,
   rowFullName,
+  studentNaturalKey,
+  type ExistingStudentRef,
+  type ImportRow,
 } from './importStudents';
 
 describe('importStudents · заголовки', () => {
@@ -74,5 +79,104 @@ describe('importStudents · строки', () => {
     expect(cleanCell('   ')).toBeNull();
     expect(cleanCell(null)).toBeNull();
     expect(cleanCell({ text: '  hello  ' })).toBe('hello');
+  });
+});
+
+describe('importStudents · rowNum', () => {
+  /** Отчёт runImport: r.rowNum ?? i+2 — реальный номер строки из Excel. */
+  function reportRowNumber(r: ImportRow, i: number): number {
+    return r.rowNum ?? i + 2;
+  }
+
+  it('rowNum сохраняется в строке', () => {
+    const row: ImportRow = {
+      lastName: 'Иванов',
+      firstName: 'Иван',
+      patronymic: null,
+      groupName: null,
+      parentPhone: null,
+      birthDate: null,
+      rowNum: 7,
+    };
+    expect(row.rowNum).toBe(7);
+    expect(reportRowNumber(row, 0)).toBe(7);
+  });
+
+  it('без rowNum — fallback i+2 (заголовок = строка 1)', () => {
+    const row: ImportRow = {
+      lastName: 'Петров',
+      firstName: 'Пётр',
+      patronymic: null,
+      groupName: null,
+      parentPhone: null,
+      birthDate: null,
+    };
+    expect(reportRowNumber(row, 0)).toBe(2);
+    expect(reportRowNumber(row, 4)).toBe(6);
+  });
+});
+
+describe('importStudents · дедуп', () => {
+  const row = (lastName: string, firstName: string, birthDate: string | null): ImportRow => ({
+    lastName,
+    firstName,
+    patronymic: null,
+    groupName: null,
+    parentPhone: null,
+    birthDate,
+  });
+
+  const base: ExistingStudentRef[] = [
+    { id: 's1', full_name: 'Иванов Иван', birth_date: '2015-01-01', status: 'active' },
+    { id: 's2', full_name: 'Петров Пётр', birth_date: '', status: 'archived' },
+  ];
+
+  it('ключ: регистр/пробелы игнорируются, ё не нормализуется', () => {
+    expect(studentNaturalKey('Иванов  Иван', '2015-01-01')).toBe(studentNaturalKey('иванов иван', '2015-01-01'));
+    expect(normalizeFullName('  Сидоров   Сидор  ')).toBe('сидоров сидор');
+    expect(studentNaturalKey('Ежиков', null)).not.toBe(studentNaturalKey('Ёжиков', null));
+  });
+
+  it('точное совпадение по ФИО+дате → duplicates exact', () => {
+    const { unique, duplicates } = previewStudentImport([row('Иванов', 'Иван', '2015-01-01')], base);
+    expect(unique).toHaveLength(0);
+    expect(duplicates).toHaveLength(1);
+    expect(duplicates[0]).toMatchObject({ existingId: 's1', exact: true, existingStatus: 'active' });
+  });
+
+  it('та же ФИО без даты → не exact (другой ключ)', () => {
+    const { unique, duplicates } = previewStudentImport([row('Иванов', 'Иван', null)], base);
+    // бездатная строка совпадает по ФИО с s1 → секция «похожие», не exact
+    expect(unique).toHaveLength(0);
+    expect(duplicates).toHaveLength(1);
+    expect(duplicates[0]).toMatchObject({ existingId: 's1', exact: false });
+  });
+
+  it('совпадение с архивным помечается статусом', () => {
+    const { duplicates } = previewStudentImport([row('Петров', 'Пётр', null)], base);
+    expect(duplicates).toHaveLength(1);
+    expect(duplicates[0]).toMatchObject({ existingId: 's2', existingStatus: 'archived' });
+  });
+
+  it('новый ученик → unique', () => {
+    const { unique, duplicates } = previewStudentImport([row('Сидоров', 'Сидор', '2016-05-05')], base);
+    expect(unique).toHaveLength(1);
+    expect(duplicates).toHaveLength(0);
+  });
+
+  it('внутрифайловый дубль: второй вхожд → duplicate с existingId null', () => {
+    const { unique, duplicates } = previewStudentImport(
+      [row('Сидоров', 'Сидор', '2016-05-05'), row('Сидоров', 'Сидор', '2016-05-05')],
+      base,
+    );
+    expect(unique).toHaveLength(1);
+    expect(duplicates).toHaveLength(1);
+    expect(duplicates[0]).toMatchObject({ existingId: null, exact: true });
+  });
+
+  it('пустая база → все unique', () => {
+    const { unique, duplicates } = previewStudentImport([row('Иванов', 'Иван', '2015-01-01')], []);
+    expect(unique).toHaveLength(1);
+    expect(duplicates).toHaveLength(0);
   });
 });

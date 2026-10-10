@@ -14,6 +14,8 @@ export interface ImportRow {
   parentPhone: string | null;
   /** yyyy-mm-dd или null. */
   birthDate: string | null;
+  /** Реальный номер строки в Excel (проставляет onPick); отчёт использует r.rowNum ?? i+2. */
+  rowNum?: number;
 }
 
 export type ImportRowKey = keyof ImportRow;
@@ -117,6 +119,90 @@ export function rowFullName(r: Pick<ImportRow, 'lastName' | 'firstName' | 'patro
 /** Строка значимая (есть хоть одно ФИО) — иначе пропускаем молча. */
 export function hasName(r: Pick<ImportRow, 'lastName' | 'firstName' | 'patronymic'>): boolean {
   return Boolean(r.lastName || r.firstName || r.patronymic);
+}
+
+// ---------------------------------------------------------------------------
+// Дедуп импорта (F2): естественный ключ ФИО+дата, превью совпадений.
+// ---------------------------------------------------------------------------
+
+/** Нормализация ФИО для ключа: trim, схлопнуть пробелы, нижний регистр (ru). */
+export function normalizeFullName(fullName: string): string {
+  return fullName.trim().replace(/\s+/g, ' ').toLocaleLowerCase('ru');
+}
+
+/**
+ * Естественный ключ ученика: нормализованное ФИО + '|' + дата рождения.
+ * Группа и телефон в ключ НЕ входят (группа переносима, телефон пуст/меняется).
+ * Ё/транслит осознанно не нормализуем: строгость важнее магии.
+ */
+export function studentNaturalKey(fullName: string, birthDate: string | null): string {
+  return `${normalizeFullName(fullName)}|${birthDate ?? ''}`;
+}
+
+export interface ExistingStudentRef {
+  id: string;
+  full_name: string;
+  birth_date: string;
+  status: 'active' | 'archived';
+}
+
+export interface DuplicateMatch {
+  row: ImportRow;
+  rowIndex: number;
+  /** null = дубль внутри файла (второй вхожд ключа). */
+  existingId: string | null;
+  existingName: string;
+  /** null = внутри файла. */
+  existingStatus: 'active' | 'archived' | null;
+  /** false = «похожий»: совпало только ФИО (у строки нет даты). */
+  exact: boolean;
+}
+
+export interface ImportPreview {
+  unique: { row: ImportRow; rowIndex: number }[];
+  duplicates: DuplicateMatch[];
+}
+
+/**
+ * Чистое превью импорта: точные совпадения (ключ ФИО+дата, включая
+ * внутрифайловые дубли) + «похожие» (только ФИО, у строки нет даты).
+ * Ничего не решает за вызывателя — UI показывает секции и оверрайды.
+ */
+export function previewStudentImport(rows: ImportRow[], existing: ExistingStudentRef[]): ImportPreview {
+  const byKey = new Map<string, ExistingStudentRef>();
+  const byFio = new Map<string, ExistingStudentRef>();
+  for (const s of existing) {
+    const k = studentNaturalKey(s.full_name, s.birth_date || null);
+    if (!byKey.has(k)) byKey.set(k, s);
+    const f = normalizeFullName(s.full_name);
+    if (!byFio.has(f)) byFio.set(f, s);
+  }
+  const seen = new Set<string>();
+  const unique: ImportPreview['unique'] = [];
+  const duplicates: DuplicateMatch[] = [];
+  rows.forEach((row, rowIndex) => {
+    const fullName = rowFullName(row);
+    const key = studentNaturalKey(fullName, row.birthDate);
+    const hit = byKey.get(key);
+    if (hit) {
+      duplicates.push({ row, rowIndex, existingId: hit.id, existingName: hit.full_name, existingStatus: hit.status, exact: true });
+      return;
+    }
+    if (seen.has(key)) {
+      duplicates.push({ row, rowIndex, existingId: null, existingName: `${fullName} (эта же таблица)`, existingStatus: null, exact: true });
+      return;
+    }
+    seen.add(key);
+    if (!row.birthDate) {
+      const maybe = byFio.get(normalizeFullName(fullName));
+      if (maybe) {
+        duplicates.push({ row, rowIndex, existingId: maybe.id, existingName: maybe.full_name, existingStatus: maybe.status, exact: false });
+        return;
+      }
+    }
+    unique.push({ row, rowIndex });
+  });
+  return { unique, duplicates };
 }
 
 export interface ImportReportItem {

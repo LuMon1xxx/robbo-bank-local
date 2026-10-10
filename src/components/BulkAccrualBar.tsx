@@ -1,5 +1,6 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { localRepo } from '../lib/localRepo';
+import { saveLastBulk } from '../lib/lastBulk';
 import { parseAmountText } from '../lib/ui-validation';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -10,25 +11,46 @@ interface BulkAccrualBarProps {
   selectedIds: string[];
   studentName: (id: string) => string;
   authorName: string;
-  onDone: (message: string) => void;
+  onDone: (message: string, opIds?: string[]) => void;
   onError: (message: string) => void;
   onApplied: () => void;
   /** Дополнительные кнопки справа (ученики: перенести, в архив). */
   extraActions?: ReactNode;
 }
 
+function newBulkKey(): string {
+  try {
+    const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+    if (c?.randomUUID) return c.randomUUID();
+  } catch {
+    // best-effort: ниже фолбэк
+  }
+  return `bulk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 /**
  * BulkAccrualBar: выбор чекбоксами выше → причина + сумма → Подтвердить (all-or-nothing).
  */
 export function BulkAccrualBar({ selectedIds, studentName, authorName, onDone, onError, onApplied, extraActions }: BulkAccrualBarProps) {
-  const reasons = useMemo(
-    () => localRepo.listReasons().filter((r) => r.is_active && (r.kind === 'accrual' || r.kind === 'any')),
-    [],
-  );
+  // Причины читаем в рендере (localRepo синхронен и дёшев) — без useMemo([]),
+  // чтобы свежие причины/выключения были видны сразу.
+  const reasons = localRepo.listReasons().filter((r) => r.is_active && (r.kind === 'accrual' || r.kind === 'any'));
   const [reasonId, setReasonId] = useState<string>(() => String(reasons[0]?.id ?? ''));
   const [amountText, setAmountText] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [failedNames, setFailedNames] = useState<string[] | null>(null);
+
+  // Фолбэк: текущая причина пропала (выключили/удалили) — выбрать первую доступную.
+  useEffect(() => {
+    if (reasons.length === 0) {
+      if (reasonId !== '') setReasonId('');
+      return;
+    }
+    if (!reasons.some((r) => String(r.id) === reasonId)) {
+      setReasonId(String(reasons[0].id));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reasons.map((r) => r.id).join(','), reasons.map((r) => r.is_active).join(',')]);
 
   const activeReason = reasons.find((r) => String(r.id) === reasonId) ?? null;
   const amount = amountText.trim() === '' ? (activeReason?.default_amount || 10) : parseAmountText(amountText);
@@ -46,6 +68,7 @@ export function BulkAccrualBar({ selectedIds, studentName, authorName, onDone, o
     setSubmitting(true);
     setFailedNames(null);
     try {
+      const bulkKey = newBulkKey();
       const ops = localRepo.bulkAccrual(
         selectedIds.map((student_id) => ({
           student_id,
@@ -53,9 +76,23 @@ export function BulkAccrualBar({ selectedIds, studentName, authorName, onDone, o
           reason_id: activeReason.id,
           author_name: authorName,
         })),
+        { bulkKey },
       );
+      try {
+        saveLastBulk({
+          bulkKey,
+          createdAt: new Date().toISOString(),
+          reason_id: activeReason.id,
+          amount,
+          author_name: authorName,
+          studentIds: [...selectedIds],
+          opIds: ops.map((o) => o.id),
+        });
+      } catch {
+        // best-effort: слепок для «Повторить» не критичен
+      }
       onApplied();
-      onDone(`Начислено ${ops.length} × ${amount} (${activeReason.label})`);
+      onDone(`Начислено ${ops.length} × ${amount} (${activeReason.label})`, ops.map((o) => o.id));
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Не удалось начислить';
       const m = /unknown student_id:\s*(\S+)/.exec(msg);

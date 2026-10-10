@@ -165,4 +165,17 @@ describe('reports · CSV кириллица/кавычки', () => {
     expect(lines[1]).toContain('"Иванов ""Ваня"" Иван"');
     expect(lines[1]).toContain('"за ""отличное"" занятие; молодец"');
   });
+
+  it('CSV-формулы гасятся single-quote prefix (=,+,-,@ без трима)', () => {
+    expect(escapeCsvCell('=1+1')).toBe("'=1+1");
+    expect(escapeCsvCell('+7')).toBe("'+7");
+    expect(escapeCsvCell('-5')).toBe("'-5");
+    expect(escapeCsvCell('@mention')).toBe("'@mention");
+    // Обычные значения не трогаем.
+    expect(escapeCsvCell('обычный текст')).toBe('обычный текст');
+    expect(escapeCsvCell(42)).toBe('42');
+    expect(escapeCsvCell(' 5')).toBe(' 5');
+    // Префикс + кавычки комбинируются: формула с ';' и кавычкой.
+    expect(escapeCsvCell('=a;b"c')).toBe(`"'=a;b""c"`);
+  });
 });

@@ -7,6 +7,7 @@ import { Label } from '../../ui/label';
 import { Select } from '../../ui/select';
 import { localRepo } from '../../lib/localRepo';
 import { mapBusinessError } from '../../lib/ui-validation';
+import { ConfirmDialog } from '../ConfirmDialog';
 
 export function OperationPresetsCard() {
   const [tick, setTick] = useState(0);
@@ -71,10 +72,15 @@ export function OperationPresetsCard() {
     }
   }
 
-  function remove(id: string) {
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; label: string } | null>(null);
+
+  function confirmRemove() {
+    if (!deleteTarget) return;
+    const { id, label } = deleteTarget;
+    setDeleteTarget(null);
     try {
       localRepo.deletePreset(id);
-      toast.success('Шаблон удалён');
+      toast.success(`Шаблон «${label}» удалён`);
       setTick((t) => t + 1);
     } catch (err) {
       toast.error(mapBusinessError(err instanceof Error ? err.message : 'Ошибка'));
@@ -152,11 +158,11 @@ export function OperationPresetsCard() {
                     >
                       <Pencil className="size-3.5" aria-hidden="true" />
                     </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Удалить шаблон ${p.label}`}
-                      onClick={() => remove(p.id)}
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`Удалить шаблон ${p.label}`}
+                        onClick={() => setDeleteTarget({ id: p.id, label: p.label })}
                       className="shrink-0 text-[var(--color-muted-fg)] hover:text-[var(--color-danger-text)] dark:hover:text-[var(--color-danger-dark)]"
                       data-testid={`delete-preset-${p.id}`}
                     >
@@ -193,6 +199,17 @@ export function OperationPresetsCard() {
           Добавить
         </Button>
       </div>
+
+      {deleteTarget && (
+        <ConfirmDialog
+          title={`Удалить шаблон «${deleteTarget.label}»?`}
+          body="Шаблон пропадёт из быстрого начисления. История операций не изменится."
+          confirmLabel="Удалить"
+          danger
+          onConfirm={confirmRemove}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
     </section>
   );
 }

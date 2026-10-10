@@ -182,6 +182,7 @@ interface OperationRow {
   source_op_type: string | null;
   idempotency_key: string;
   correction_of_id: string | null;
+  bulk_key: string | null;
   created_at: string;
 }
 
@@ -212,7 +213,7 @@ export async function loadSnapshot(db: SqliteDb): Promise<DbState> {
         'SELECT id, first_name, last_name, patronymic, full_name, group_name, parent_phone, birth_date, balance, status, created_at FROM students ORDER BY rowid',
       ),
       db.select<OperationRow[]>(
-        'SELECT id, student_id, op_type, amount, reason_id, comment, author_name, source_op_type, idempotency_key, correction_of_id, created_at FROM operations ORDER BY rowid',
+        'SELECT id, student_id, op_type, amount, reason_id, comment, author_name, source_op_type, idempotency_key, correction_of_id, bulk_key, created_at FROM operations ORDER BY rowid',
       ),
       db.select<ReasonRow[]>(
         'SELECT id, label, kind, default_amount, is_active FROM reason_templates ORDER BY rowid',
@@ -250,6 +251,7 @@ export async function loadSnapshot(db: SqliteDb): Promise<DbState> {
     source_op_type: (r.source_op_type ?? null) as Operation['source_op_type'],
     idempotency_key: r.idempotency_key,
     correction_of_id: r.correction_of_id ?? null,
+    bulk_key: r.bulk_key ?? null,
     created_at: r.created_at,
   }));
 
@@ -353,7 +355,7 @@ export async function saveSnapshot(db: SqliteDb, state: DbState): Promise<void> 
     }
     for (const o of state.operations) {
       await db.execute(
-        'INSERT INTO operations (id, student_id, op_type, amount, reason_id, comment, author_name, source_op_type, idempotency_key, correction_of_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO operations (id, student_id, op_type, amount, reason_id, comment, author_name, source_op_type, idempotency_key, correction_of_id, bulk_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           o.id,
           o.student_id,
@@ -365,6 +367,7 @@ export async function saveSnapshot(db: SqliteDb, state: DbState): Promise<void> 
           o.source_op_type,
           o.idempotency_key,
           o.correction_of_id,
+          o.bulk_key ?? null,
           o.created_at,
         ],
       );
@@ -391,17 +394,46 @@ export async function saveSnapshot(db: SqliteDb, state: DbState): Promise<void> 
 // ---------------------------------------------------------------------------
 
 /**
- * Чистая: выбор стартового состояния при загрузке.
- * - SQLite пустой (0 учеников И 0 операций), а local непустой
- *   (есть ученики ИЛИ операции) → вернуть local (разовая миграция
- *   localStorage → SQLite; вызыватель после этого делает saveSnapshot).
- * - Иначе → вернуть sqlite (файл — источник правды).
- * Возвращает одну из входных ссылок без копирования.
+ * Чистая: выбор стартового состояния при загрузке (freshness-merge).
+ * Выбирается целиком та сторона, что новее:
+ * - max created_at (ISO-строки, лексикографическое сравнение) по
+ *   students+operations+reasons+groups+presets каждой стороны
+ *   (created_at есть только у students/operations, остальные дают счётчики);
+ * - новее = больше max-ts; при равенстве max-ts сравнить счётчики
+ *   всех коллекций (больше wins); при полном равенстве — sqlite.
+ * - local пуст (0 студентов И 0 операций) → sqlite (чистый профиль).
+ * Сигнатура mergeOnBoot(sqlite, local) не меняется: возврат одной
+ * из входных ссылок без копирования.
  */
 export function mergeOnBoot(sqlite: DbState, local: DbState): DbState {
-  const sqliteEmpty = sqlite.students.length === 0 && sqlite.operations.length === 0;
-  const localNonEmpty = local.students.length > 0 || local.operations.length > 0;
-  if (sqliteEmpty && localNonEmpty) return local;
+  // Чистый профиль: в local нечего забирать — источник правды sqlite.
+  if (local.students.length === 0 && local.operations.length === 0) return sqlite;
+  const maxTs = (s: DbState): string => {
+    let m = '';
+    const touch = (v: unknown) => {
+      if (typeof v === 'string' && v > m) m = v;
+    };
+    for (const st of s.students) touch(st.created_at);
+    for (const o of s.operations) touch(o.created_at);
+    for (const r of s.reasons) touch((r as { created_at?: unknown }).created_at);
+    for (const g of s.groups) touch((g as { created_at?: unknown }).created_at);
+    for (const p of s.presets) touch((p as { created_at?: unknown }).created_at);
+    return m;
+  };
+  const countAll = (s: DbState): number =>
+    s.students.length +
+    s.operations.length +
+    s.reasons.length +
+    s.groups.length +
+    s.presets.length +
+    s.teachers.length +
+    s.group_members.length;
+  const sqliteTs = maxTs(sqlite);
+  const localTs = maxTs(local);
+  if (localTs !== sqliteTs) return localTs > sqliteTs ? local : sqlite;
+  const sqliteCount = countAll(sqlite);
+  const localCount = countAll(local);
+  if (localCount !== sqliteCount) return localCount > sqliteCount ? local : sqlite;
   return sqlite;
 }
 
@@ -417,6 +449,19 @@ let pendingSrc: DbState | (() => DbState) | null = null;
 let flushInFlight: Promise<void> | null = null;
 let dirtyWhileFlushing = false;
 
+/** Последняя ошибка фоновой записи в SQLite (модульный синглтон). */
+let lastFlushError: { at: string; message: string } | null = null;
+
+/** Прочитать последнюю ошибку флаша (null — ошибок не было / сброшено). */
+export function getLastFlushError(): { at: string; message: string } | null {
+  return lastFlushError ? { ...lastFlushError } : null;
+}
+
+/** Сбросить запомненную ошибку флаша. */
+export function clearFlushError(): void {
+  lastFlushError = null;
+}
+
 async function runFlush(): Promise<void> {
   const db = pendingDb;
   const src = pendingSrc;
@@ -427,6 +472,13 @@ async function runFlush(): Promise<void> {
   flushInFlight = saveSnapshot(db, snapshot);
   try {
     await flushInFlight;
+  } catch (e) {
+    // Запоминаем для UI-индикатора; консоль-warn оставляем.
+    lastFlushError = {
+      at: new Date().toISOString(),
+      message: e instanceof Error ? e.message : String(e),
+    };
+    throw e;
   } finally {
     flushInFlight = null;
   }

@@ -52,17 +52,41 @@ export function selectBackupsToKeep(files: string[]): string[] {
 
 /**
  * Записать автобэкап. В браузере — no-op. Ошибки глотаем в console.warn.
+ *
+ * Три независимых блока: (а) flush SQLite-очереди, (б) слепок из памяти,
+ * (в) запись файла + ротация. Падение одного не отменяет остальные.
+ * Детект среды — только успех dynamic-import plugin-fs: упал импорт →
+ * supported=false; ошибки flush/write/rotation флаг не трогают.
  */
 export async function writeAutoBackup(): Promise<void> {
   if (supported === false) return;
   if (typeof window === 'undefined') return;
+  // (а) Сброс очереди SQLite — иначе бэкап прочтёт несвежие данные.
+  // Падение не фатально: бэкапим состояние из памяти.
   try {
-    // Сброс очереди SQLite — иначе бэкап прочтёт несвежие данные из памяти/файла.
     await flushStorageNow();
-    const json = localRepo.exportJson();
-    const { mkdir, writeTextFile, readDir, remove, BaseDirectory } = await import(
-      '@tauri-apps/plugin-fs'
-    );
+  } catch (e) {
+    console.warn('[autoBackup] flush failed, backing up memory state:', e);
+  }
+  // (б) Слепок из памяти. Падение = бэкапить нечего.
+  let json: string;
+  try {
+    json = localRepo.exportJson();
+  } catch (e) {
+    console.warn('[autoBackup] export failed:', e);
+    return;
+  }
+  // Детект среды: вне Tauri импорт fs-операций кидает → молча no-op дальше.
+  let fs: typeof import('@tauri-apps/plugin-fs');
+  try {
+    fs = await import('@tauri-apps/plugin-fs');
+  } catch {
+    supported = false;
+    return;
+  }
+  // (в) Каталог + файл + ротация (keep 10).
+  try {
+    const { mkdir, writeTextFile, readDir, remove, BaseDirectory } = fs;
     await mkdir(BACKUP_DIR, { baseDir: BaseDirectory.AppData, recursive: true });
     await writeTextFile(`${BACKUP_DIR}/${backupFileName()}`, json, {
       baseDir: BaseDirectory.AppData,
@@ -89,11 +113,6 @@ export async function writeAutoBackup(): Promise<void> {
     lastAt = new Date().toISOString();
     if (supported === null) supported = true;
   } catch (e) {
-    // Первый провал = не Tauri (браузер): запоминаем и дальше молчим.
-    if (supported === null) {
-      supported = false;
-      return;
-    }
     console.warn('[autoBackup] write failed:', e);
   }
 }

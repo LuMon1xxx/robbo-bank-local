@@ -6,16 +6,19 @@ export interface ToastData {
   message: string;
   /** id созданной операции — для кнопки «Отменить». */
   opId: string | null;
+  /** id операций массового начисления — для кнопки «Отменить» батча. */
+  opIds?: string[] | null;
 }
 
 interface ToastHostProps {
   toast: ToastData | null;
   onUndo: (opId: string) => void;
+  onUndoBulk?: (opIds: string[]) => void;
   onClose: () => void;
 }
 
 /** Тост с кнопкой Undo (8 секунд) на токенах. */
-export function ToastHost({ toast, onUndo, onClose }: ToastHostProps) {
+export function ToastHost({ toast, onUndo, onUndoBulk, onClose }: ToastHostProps) {
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(onClose, 8000);
@@ -30,6 +33,15 @@ export function ToastHost({ toast, onUndo, onClose }: ToastHostProps) {
         <button
           type="button"
           onClick={() => onUndo(toast.opId as string)}
+          className="cursor-pointer rounded-[var(--radius-s)] bg-[var(--color-card-bg)] px-2.5 py-1 text-[13px] font-bold text-[var(--color-fg)]"
+        >
+          Отменить
+        </button>
+      )}
+      {!toast.opId && toast.opIds && toast.opIds.length > 0 && onUndoBulk && (
+        <button
+          type="button"
+          onClick={() => onUndoBulk(toast.opIds as string[])}
           className="cursor-pointer rounded-[var(--radius-s)] bg-[var(--color-card-bg)] px-2.5 py-1 text-[13px] font-bold text-[var(--color-fg)]"
         >
           Отменить

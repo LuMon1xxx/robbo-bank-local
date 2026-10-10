@@ -9,6 +9,7 @@ import { Select } from '../ui/select';
 import { Badge } from '../ui/badge';
 import { Switch } from '../ui/switch';
 import { cn } from '../lib/utils';
+import { ConfirmDialog } from './ConfirmDialog';
 
 const KIND_LABEL: Record<ReasonKind, string> = {
   accrual: 'Начисление',
@@ -101,6 +102,8 @@ export function ReasonsPage({ onToast }: { onToast: (m: string) => void }) {
     }
   }
 
+  const [deleteTarget, setDeleteTarget] = useState<ReasonTemplate | null>(null);
+
   function handleDelete(r: ReasonTemplate) {
     setError(null);
     try {
@@ -111,14 +114,32 @@ export function ReasonsPage({ onToast }: { onToast: (m: string) => void }) {
     } catch (e) {
       const usage = localRepo.reasonUsage(r.id);
       if (usage.operations > 0 || usage.presets > 0) {
+        const blockers = localRepo
+          .listPresets()
+          .filter((p) => p.reason_id === r.id)
+          .map((p) => p.label);
+        const head = blockers.slice(0, 5).map((l) => `«${l}»`).join(', ');
+        const tail = blockers.length > 5 ? ` и ещё ${blockers.length - 5}` : '';
+        const presetPart =
+          blockers.length > 0
+            ? ` Мешают шаблоны: ${head}${tail} — удалите или переназначьте пресет.`
+            : '';
         setError(
-          `«${r.label}» используется: операций ${usage.operations}, шаблонов ${usage.presets}. ` +
-            `Удалить нельзя (история сломается) — можно только выключить тумблером.`,
+          `«${r.label}» используется: операций ${usage.operations}, шаблонов ${usage.presets}.` +
+            presetPart +
+            ` Удалить нельзя (история сломается) — удалите или переназначьте пресет, либо выключите причину тумблером.`,
         );
       } else {
         fail(e);
       }
     }
+  }
+
+  function confirmDelete() {
+    if (!deleteTarget) return;
+    const r = deleteTarget;
+    setDeleteTarget(null);
+    handleDelete(r);
   }
 
   return (
@@ -265,7 +286,7 @@ export function ReasonsPage({ onToast }: { onToast: (m: string) => void }) {
                     <Button type="button" variant="ghost" size="icon-sm" title="Редактировать" onClick={() => startEdit(r)}>
                       <Pencil className="size-3.5" aria-hidden="true" />
                     </Button>
-                    <Button type="button" variant="ghost" size="icon-sm" title="Удалить" onClick={() => handleDelete(r)} data-testid={`reason-delete-${r.id}`}>
+                    <Button type="button" variant="ghost" size="icon-sm" title="Удалить" onClick={() => { setError(null); setDeleteTarget(r); }} data-testid={`reason-delete-${r.id}`}>
                       <Trash2 className="size-3.5" aria-hidden="true" />
                     </Button>
                   </div>
@@ -279,6 +300,17 @@ export function ReasonsPage({ onToast }: { onToast: (m: string) => void }) {
           Используемую причину удалить нельзя — только выключить.
         </p>
       </section>
+
+      {deleteTarget && (
+        <ConfirmDialog
+          title={`Удалить причину «${deleteTarget.label}»?`}
+          body="Причина пропадёт из списка. Если она используется в операциях или шаблонах — удаление будет запрещено."
+          confirmLabel="Удалить"
+          danger
+          onConfirm={confirmDelete}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
     </div>
   );
 }

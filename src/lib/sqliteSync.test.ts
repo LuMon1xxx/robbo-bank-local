@@ -6,7 +6,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLocalRepo, type DbState } from './localRepo';
 import {
+  clearFlushError,
   flushNow,
+  getLastFlushError,
   loadSnapshot,
   mergeOnBoot,
   queueFlush,
@@ -212,6 +214,89 @@ describe('mergeOnBoot', () => {
 });
 
 // ---------------------------------------------------------------------------
+// mergeOnBoot: freshness-merge (P1)
+// ---------------------------------------------------------------------------
+
+describe('mergeOnBoot freshness', () => {
+  const mkStudent = (
+    id: string,
+    full_name: string,
+    created_at: string,
+  ): DbState['students'][number] => ({
+    id,
+    first_name: '',
+    last_name: '',
+    patronymic: '',
+    full_name,
+    group_name: '',
+    parent_phone: '',
+    birth_date: '',
+    balance: 0,
+    status: 'active',
+    created_at,
+  });
+
+  it('local новее (больше max created_at) → local', () => {
+    const sqlite: DbState = {
+      ...emptyState(),
+      students: [mkStudent('a', 'A', '2026-01-01T00:00:00.000Z')],
+    };
+    const local: DbState = {
+      ...emptyState(),
+      students: [mkStudent('b', 'B', '2026-05-01T00:00:00.000Z')],
+    };
+    expect(mergeOnBoot(sqlite, local)).toBe(local);
+  });
+
+  it('sqlite новее → sqlite', () => {
+    const sqlite: DbState = {
+      ...emptyState(),
+      students: [mkStudent('a', 'A', '2026-05-01T00:00:00.000Z')],
+    };
+    const local: DbState = {
+      ...emptyState(),
+      students: [mkStudent('b', 'B', '2026-01-01T00:00:00.000Z')],
+    };
+    expect(mergeOnBoot(sqlite, local)).toBe(sqlite);
+  });
+
+  it('max-ts равны → больше счётчиков wins (local)', () => {
+    const ts = '2026-03-01T00:00:00.000Z';
+    const sqlite: DbState = { ...emptyState(), students: [mkStudent('a', 'A', ts)] };
+    const local: DbState = {
+      ...emptyState(),
+      students: [mkStudent('b', 'B', ts), mkStudent('c', 'C', ts)],
+    };
+    expect(mergeOnBoot(sqlite, local)).toBe(local);
+  });
+
+  it('полное равенство (ts + счётчики) → sqlite', () => {
+    const ts = '2026-03-01T00:00:00.000Z';
+    const sqlite: DbState = { ...emptyState(), students: [mkStudent('a', 'A', ts)] };
+    const local: DbState = { ...emptyState(), students: [mkStudent('b', 'B', ts)] };
+    expect(mergeOnBoot(sqlite, local)).toBe(sqlite);
+  });
+
+  it('local пуст (0 студентов И 0 операций) → sqlite, даже если sqlite старше нечему', () => {
+    const sqlite: DbState = {
+      ...emptyState(),
+      students: [mkStudent('a', 'A', '2026-01-01T00:00:00.000Z')],
+    };
+    expect(mergeOnBoot(sqlite, emptyState())).toBe(sqlite);
+  });
+
+  it('возвращает одну из входных ссылок без копирования', () => {
+    const sqlite = emptyState();
+    const local: DbState = {
+      ...emptyState(),
+      students: [mkStudent('b', 'B', '2026-09-01T00:00:00.000Z')],
+    };
+    const merged = mergeOnBoot(sqlite, local);
+    expect(merged === sqlite || merged === local).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // saveSnapshot / loadSnapshot round-trip на FakeDb
 // ---------------------------------------------------------------------------
 
@@ -252,6 +337,60 @@ describe('saveSnapshot/loadSnapshot', () => {
     };
     await expect(saveSnapshot(failing, repo.getSnapshot())).rejects.toThrow('boom');
     expect(await loadSnapshot(db)).toEqual(before);
+  });
+
+  it('миграция bulk_key: строки старой базы без поля → null; INSERT — 12 колонок', async () => {
+    const db = new FakeDb();
+    // Старая база: в operations нет bulk_key (симулируем строками без поля).
+    db.rows.set('students', [
+      {
+        id: 's1',
+        first_name: '',
+        last_name: '',
+        patronymic: '',
+        full_name: 'Иванов Иван',
+        group_name: '',
+        parent_phone: '',
+        birth_date: '',
+        balance: 10,
+        status: 'active',
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+    db.rows.set('operations', [
+      {
+        id: 'op1',
+        student_id: 's1',
+        op_type: 'accrual',
+        amount: 10,
+        reason_id: null,
+        comment: '',
+        author_name: '',
+        source_op_type: null,
+        idempotency_key: 'k1',
+        correction_of_id: null,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+    const loaded = await loadSnapshot(db);
+    expect(loaded.operations).toHaveLength(1);
+    expect(loaded.operations[0].bulk_key).toBeNull();
+
+    // saveSnapshot пишет bulk_key 12-й колонкой; round-trip хранит значение.
+    const seen: string[] = [];
+    const spy: SqliteDb = {
+      execute: (q: string, b?: unknown[]) => {
+        seen.push(q);
+        return db.execute(q, b);
+      },
+      select: <T>(q: string, b?: unknown[]): Promise<T> => db.select<T>(q, b),
+    };
+    loaded.operations[0].bulk_key = 'lesson-1';
+    await saveSnapshot(spy, loaded);
+    const opInsert = seen.find((q) => /^INSERT INTO\s+operations/i.test(q.trim()));
+    expect(opInsert).toContain('bulk_key');
+    expect((opInsert?.match(/\?/g) ?? []).length).toBe(12);
+    expect((await loadSnapshot(db)).operations[0].bulk_key).toBe('lesson-1');
   });
 });
 
@@ -340,6 +479,62 @@ describe('queueFlush/flushNow', () => {
     await new Promise((r) => setTimeout(r, 60));
     expect(db.begins).toBe(1);
     expect((await loadSnapshot(db)).students).toHaveLength(1);
+    await flushNow();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// lastFlushError
+// ---------------------------------------------------------------------------
+
+describe('lastFlushError', () => {
+  beforeEach(async () => {
+    clearFlushError();
+    await flushNow(); // осушить очередь между тестами
+    vi.useRealTimers();
+  });
+
+  it('изначально null', () => {
+    expect(getLastFlushError()).toBeNull();
+  });
+
+  it('ошибка записи запоминается (at + message), flushNow пробрасывает', async () => {
+    const repo = createLocalRepo();
+    repo.reset();
+    repo.createStudent({ full_name: 'Иванов Иван Иванович' });
+    const db = new FakeDb();
+    const failing: SqliteDb = {
+      execute: async (q: string, b?: unknown[]) => {
+        if (/^INSERT INTO/i.test(q.trim())) throw new Error('disk boom');
+        return db.execute(q, b);
+      },
+      select: <T>(q: string, b?: unknown[]): Promise<T> => db.select<T>(q, b),
+    };
+    queueFlush(failing, repo.getSnapshot(), 10_000);
+    await expect(flushNow()).rejects.toThrow('disk boom');
+    const err = getLastFlushError();
+    expect(err).not.toBeNull();
+    expect(err?.message).toContain('disk boom');
+    expect(typeof err?.at).toBe('string');
+  });
+
+  it('clearFlushError сбрасывает в null', async () => {
+    const repo = createLocalRepo();
+    repo.reset();
+    repo.createStudent({ full_name: 'Иванов Иван Иванович' });
+    const db = new FakeDb();
+    const failing: SqliteDb = {
+      execute: async (q: string, b?: unknown[]) => {
+        if (/^INSERT INTO/i.test(q.trim())) throw new Error('boom');
+        return db.execute(q, b);
+      },
+      select: <T>(q: string, b?: unknown[]): Promise<T> => db.select<T>(q, b),
+    };
+    queueFlush(failing, repo.getSnapshot(), 10_000);
+    await expect(flushNow()).rejects.toThrow('boom');
+    expect(getLastFlushError()).not.toBeNull();
+    clearFlushError();
+    expect(getLastFlushError()).toBeNull();
     await flushNow();
   });
 });

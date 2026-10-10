@@ -906,3 +906,53 @@ input[type='number'] {
   scrollbar-width: thin;
   scrollbar-color: var(--color-border-color) transparent;
 }
+
+/* ==========================================================================
+   ПЕЧАТЬ СПИСКА ГРУППЫ (F6): экранный .print-only скрыт, на печати —
+   только он, всегда чёрным по белому (тёмная тема не наследуется).
+   В Tauri WebView window.print может быть no-op — кнопка деградирует молча.
+   ========================================================================== */
+.print-only {
+  display: none;
+}
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .print-only,
+  .print-only * {
+    visibility: visible;
+  }
+  .print-only {
+    display: block;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    padding: 24px;
+    background: #fff;
+    color: #000;
+  }
+  .print-only h1 {
+    font-size: 20px;
+    margin: 0 0 4px;
+    color: #000;
+  }
+  .print-only p {
+    font-size: 13px;
+    margin: 0 0 12px;
+    color: #333;
+  }
+  .print-only table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+  .print-only th,
+  .print-only td {
+    border: 1px solid #000;
+    padding: 6px 10px;
+    text-align: left;
+    color: #000;
+  }
+}

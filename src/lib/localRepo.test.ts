@@ -133,3 +133,119 @@ describe('localRepo invariants (WP0)', () => {
     expect(repo.listOperations()).toHaveLength(0);
   });
 });
+
+describe('localRepo bulkKey + bulkReverse (P2)', () => {
+  it('16. повтор с тем же bulkKey → те же id, балансы не изменились', () => {
+    const s2 = repo.createStudent({ full_name: 'Петров Пётр Петрович' }).id;
+    const first = repo.bulkAccrual(
+      [
+        { student_id: studentId, amount: 10 },
+        { student_id: s2, amount: 7 },
+      ],
+      { bulkKey: 'lesson-2026-10-10' },
+    );
+    expect(first).toHaveLength(2);
+    expect(first[0].bulk_key).toBe('lesson-2026-10-10');
+    expect(repo.getStudent(studentId)?.balance).toBe(10);
+    expect(repo.getStudent(s2)?.balance).toBe(7);
+
+    const second = repo.bulkAccrual(
+      [
+        { student_id: studentId, amount: 10 },
+        { student_id: s2, amount: 7 },
+      ],
+      { bulkKey: 'lesson-2026-10-10' },
+    );
+    expect(second.map((o) => o.id)).toEqual(first.map((o) => o.id));
+    expect(repo.getStudent(studentId)?.balance).toBe(10);
+    expect(repo.getStudent(s2)?.balance).toBe(7);
+    expect(repo.listOperations()).toHaveLength(2);
+  });
+
+  it('17. частичное совпадение bulkKey → throw (батч не применён)', () => {
+    const s2 = repo.createStudent({ full_name: 'Петров Пётр Петрович' }).id;
+    repo.bulkAccrual([{ student_id: studentId, amount: 10 }], { bulkKey: 'K1' });
+    expect(() =>
+      repo.bulkAccrual(
+        [
+          { student_id: studentId, amount: 10 },
+          { student_id: s2, amount: 5 },
+        ],
+        { bulkKey: 'K1' },
+      ),
+    ).toThrow(/partially applied/);
+    expect(repo.getStudent(s2)?.balance).toBe(0);
+    expect(repo.listOperations()).toHaveLength(1);
+  });
+
+  it('18. без bulkKey поведение как раньше: дубль idempotency_key → throw', () => {
+    repo.bulkAccrual([{ student_id: studentId, amount: 10, idempotency_key: 'dup' }]);
+    expect(() =>
+      repo.bulkAccrual([{ student_id: studentId, amount: 10, idempotency_key: 'dup' }]),
+    ).toThrow(/already exists/);
+  });
+
+  it('19. bulkReverse валидного батча: балансы в ноль, bulk_key undo-префикс', () => {
+    const s2 = repo.createStudent({ full_name: 'Петров Пётр Петрович' }).id;
+    const ops = repo.bulkAccrual(
+      [
+        { student_id: studentId, amount: 10 },
+        { student_id: s2, amount: 7 },
+      ],
+      { bulkKey: 'lesson-1' },
+    );
+    const { reversed, skipped } = repo.bulkReverse(
+      ops.map((o) => o.id),
+      'Учитель',
+    );
+    expect(skipped).toEqual([]);
+    expect(reversed).toHaveLength(2);
+    expect(reversed.every((r) => r.op_type === 'reversal')).toBe(true);
+    expect(reversed.every((r) => r.source_op_type === 'accrual')).toBe(true);
+    expect(reversed.every((r) => r.reason_id === null)).toBe(true);
+    expect(reversed.every((r) => r.bulk_key === 'undo:lesson-1')).toBe(true);
+    expect(repo.getStudent(studentId)?.balance).toBe(0);
+    expect(repo.getStudent(s2)?.balance).toBe(0);
+  });
+
+  it('20. bulkReverse скипает архивного/уже-отменённого/неизвестного с report', () => {
+    const s2 = repo.createStudent({ full_name: 'Петров Пётр Петрович' }).id;
+    const [op1, op2] = repo.bulkAccrual([
+      { student_id: studentId, amount: 10 },
+      { student_id: s2, amount: 7 },
+    ]);
+    repo.archiveStudent(s2);
+    const res = repo.bulkReverse([op1.id, op2.id, 'no-such-id']);
+    expect(res.reversed.map((r) => r.correction_of_id)).toEqual([op1.id]);
+    expect(res.skipped).toHaveLength(2);
+    expect(res.skipped.map((s) => s.id).sort()).toEqual(['no-such-id', op2.id].sort());
+    // Уже отменённый — второй проход скипает всё.
+    const res2 = repo.bulkReverse([op1.id]);
+    expect(res2.reversed).toEqual([]);
+    expect(res2.skipped).toHaveLength(1);
+    expect(res2.skipped[0].reason).toMatch(/already reversed/);
+  });
+
+  it('21. bulkReverse пустого входа → пустой результат', () => {
+    expect(repo.bulkReverse([])).toEqual({ reversed: [], skipped: [] });
+  });
+
+  it('22. лимит комментария 5000: addOperation и bulkAccrual reject', () => {
+    const long = 'к'.repeat(5001);
+    expect(() =>
+      repo.addOperation({ student_id: studentId, op_type: 'accrual', amount: 5, comment: long }),
+    ).toThrow(/at most 5000/);
+    expect(() =>
+      repo.bulkAccrual([{ student_id: studentId, amount: 5, comment: long }]),
+    ).toThrow(/at most 5000/);
+    expect(repo.listOperations()).toHaveLength(0);
+    // Ровно 5000 — ок.
+    repo.addOperation({
+      student_id: studentId,
+      op_type: 'accrual',
+      amount: 5,
+      comment: 'к'.repeat(5000),
+    });
+    expect(repo.listOperations()).toHaveLength(1);
+  });
+});

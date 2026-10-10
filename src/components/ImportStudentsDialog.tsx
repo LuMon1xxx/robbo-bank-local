@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { FileUp } from 'lucide-react';
 import { localRepo } from '../lib/localRepo';
 import { mapBusinessError } from '../lib/ui-validation';
@@ -7,7 +7,9 @@ import {
   hasName,
   mapHeaderCell,
   normalizeDate,
+  previewStudentImport,
   rowFullName,
+  type DuplicateMatch,
   type ImportReportItem,
   type ImportRow,
 } from '../lib/importStudents';
@@ -32,12 +34,40 @@ export function ImportStudentsDialog({ onClose, onChanged, onDone }: ImportStude
   const [parsing, setParsing] = useState(false);
   const [importing, setImporting] = useState(false);
   const [report, setReport] = useState<ImportReportItem[] | null>(null);
+  /** Явные решения по дублям: rowIndex → true=добавить, false=пропустить. */
+  const [decisions, setDecisions] = useState<Map<number, boolean>>(new Map());
+
+  /** Превью дедупа: точные (пропустить по умолчанию) + похожие (добавить по умолчанию). */
+  const preview = useMemo(() => {
+    if (!rows) return null;
+    const existing = localRepo.listStudents().map((s) => ({
+      id: s.id,
+      full_name: s.full_name,
+      birth_date: s.birth_date,
+      status: s.status,
+    }));
+    return previewStudentImport(rows, existing);
+  }, [rows]);
+
+  function shouldImport(d: DuplicateMatch): boolean {
+    const v = decisions.get(d.rowIndex);
+    if (v !== undefined) return v;
+    return !d.exact;
+  }
+
+  function setAllDupes(v: boolean) {
+    if (!preview) return;
+    setDecisions(new Map(preview.duplicates.map((d) => [d.rowIndex, v])));
+  }
+
+  const MAX_DUPES_SHOWN = 50;
 
   async function onPick(file: File | null) {
     if (!file) return;
     setParsing(true);
     setParseError(null);
     setReport(null);
+    setDecisions(new Map());
     try {
       const buffer = await file.arrayBuffer();
       const { Workbook } = await import('exceljs');
@@ -75,6 +105,7 @@ export function ImportStudentsDialog({ onClose, onChanged, onDone }: ImportStude
           groupName: getText('groupName'),
           parentPhone: getText('parentPhone'),
           birthDate: normalizeDate(birthRaw),
+          rowNum,
         };
         if (hasName(candidate)) parsed.push(candidate);
       });
@@ -93,10 +124,16 @@ export function ImportStudentsDialog({ onClose, onChanged, onDone }: ImportStude
   function runImport() {
     if (!rows || importing) return;
     setImporting(true);
+    // План: unique + дубли с решением «добавить», в исходном порядке строк.
+    const uniqueIdx = new Set(preview?.unique.map((u) => u.rowIndex) ?? rows.map((_, i) => i));
+    const includedDup = new Set((preview?.duplicates ?? []).filter(shouldImport).map((d) => d.rowIndex));
+    const skippedDupes = (preview?.duplicates.length ?? 0) - includedDup.size;
     const items: ImportReportItem[] = [];
     let ok = 0;
-    rows.forEach((r, i) => {
-      const fullName = rowFullName(r) || `Строка ${i + 2}`;
+    rows.forEach((r, rowIndex) => {
+      if (!uniqueIdx.has(rowIndex) && !includedDup.has(rowIndex)) return;
+      const rowNumber = r.rowNum ?? rowIndex + 2;
+      const fullName = rowFullName(r) || `Строка ${rowNumber}`;
       try {
         if (r.groupName && r.groupName.length > 10) throw new Error('group_name must be at most 10 characters');
         localRepo.createStudent({
@@ -109,10 +146,10 @@ export function ImportStudentsDialog({ onClose, onChanged, onDone }: ImportStude
           birth_date: r.birthDate ?? '',
         });
         ok += 1;
-        items.push({ rowNumber: i + 2, ok: true, fullName });
+        items.push({ rowNumber, ok: true, fullName });
       } catch (e) {
         items.push({
-          rowNumber: i + 2,
+          rowNumber,
           ok: false,
           fullName,
           error: mapBusinessError(e instanceof Error ? e.message : 'Ошибка'),
@@ -123,11 +160,18 @@ export function ImportStudentsDialog({ onClose, onChanged, onDone }: ImportStude
     setReport(items);
     setImporting(false);
     onChanged();
-    onDone(`Импорт: добавлено ${ok}${failed ? `, ошибок ${failed}` : ''}`);
+    onDone(`Импорт: добавлено ${ok}${failed ? `, ошибок ${failed}` : ''}${skippedDupes > 0 ? `, пропущено дублей: ${skippedDupes}` : ''}`);
   }
 
   const okCount = report?.filter((r) => r.ok).length ?? 0;
   const failCount = report ? report.length - okCount : 0;
+
+  /** Сколько строк уйдёт в импорт с учётом решений по дублям. */
+  const importCount = !rows
+    ? 0
+    : !preview
+      ? rows.length
+      : preview.unique.length + preview.duplicates.filter(shouldImport).length;
 
   /** Шаблон .xlsx с правильными заголовками и примером строки. */
   async function downloadTemplate() {
@@ -196,6 +240,69 @@ export function ImportStudentsDialog({ onClose, onChanged, onDone }: ImportStude
         </Card>
       )}
 
+      {preview && preview.duplicates.length > 0 && (
+        <Card className="mt-2.5 p-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="m-0 text-[13px]">
+              Похожие уже есть: <b>{preview.duplicates.length}</b>
+            </p>
+            <div className="flex gap-1">
+              <Button type="button" variant="ghost" size="xs" onClick={() => setAllDupes(false)}>
+                Пропустить всех
+              </Button>
+              <Button type="button" variant="ghost" size="xs" onClick={() => setAllDupes(true)}>
+                Добавить всех
+              </Button>
+            </div>
+          </div>
+          <ul className="m-0 mt-1.5 max-h-44 list-none space-y-1 overflow-y-auto p-0">
+            {preview.duplicates.slice(0, MAX_DUPES_SHOWN).map((d) => {
+              const name = rowFullName(d.row) || `Строка ${d.row.rowNum ?? d.rowIndex + 2}`;
+              const add = shouldImport(d);
+              return (
+                <li
+                  key={d.rowIndex}
+                  className="flex flex-wrap items-center justify-between gap-1.5 rounded-[var(--radius-s)] bg-[var(--color-muted-fg)]/10 px-2 py-1 text-xs"
+                >
+                  <span className="min-w-0">
+                    <span className="font-medium">{name}</span>
+                    <span className="text-[var(--color-muted-fg)]">
+                      {' ↔ '}
+                      {d.existingName}
+                      {d.existingStatus === 'archived' ? ' (в архиве — лучше восстановить)' : ''}
+                      {!d.exact ? ' (похоже)' : ''}
+                    </span>
+                  </span>
+                  <span className="flex shrink-0 gap-1">
+                    <Button
+                      type="button"
+                      variant={!add ? 'secondary' : 'ghost'}
+                      size="xs"
+                      onClick={() => setDecisions(new Map(decisions).set(d.rowIndex, false))}
+                    >
+                      Пропустить
+                    </Button>
+                    <Button
+                      type="button"
+                      variant={add ? 'secondary' : 'ghost'}
+                      size="xs"
+                      onClick={() => setDecisions(new Map(decisions).set(d.rowIndex, true))}
+                    >
+                      Добавить
+                    </Button>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+          {preview.duplicates.length > MAX_DUPES_SHOWN && (
+            <p className="mt-1.5 mb-0 text-xs text-[var(--color-muted-fg)]">
+              …и ещё {preview.duplicates.length - MAX_DUPES_SHOWN}
+            </p>
+          )}
+        </Card>
+      )}
+
       {report && (
         <div className="mt-2.5 text-[13px]">
           <b>
@@ -222,7 +329,9 @@ export function ImportStudentsDialog({ onClose, onChanged, onDone }: ImportStude
           Закрыть
         </Button>
         <Button type="button" onClick={runImport} disabled={!rows || importing}>
-          {importing ? 'Импортируем…' : `Импортировать${rows ? ` (${rows.length})` : ''}`}
+          {importing
+            ? 'Импортируем…'
+            : `Импортировать${rows ? ` (${importCount})` : ''}`}
         </Button>
       </div>
     </Modal>

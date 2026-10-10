@@ -10,10 +10,13 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
-import { localRepo, type Student } from './lib/localRepo';
+import { localRepo, STORAGE_KEY, getLoadRepairNote, type Student } from './lib/localRepo';
+import { getBootRepairNote } from './lib/tauriBootstrap';
+import { clearFlushError, getLastFlushError } from './lib/sqliteSync';
 import { mapBusinessError } from './lib/ui-validation';
 import { cn } from './lib/utils';
 import { ToastHost, type ToastData } from './components/Toast';
+import { CommandMenu } from './components/CommandMenu';
 import { StudentsPage } from './components/StudentsPage';
 import { GroupsPage } from './components/GroupsPage';
 import { ReportsPage } from './components/ReportsPage';
@@ -80,6 +83,7 @@ export default function App() {
 
   const [cardId, setCardId] = useState<string | null>(null);
   const [operateStudent, setOperateStudent] = useState<Student | null>(null);
+  const [commandOpen, setCommandOpen] = useState(false);
   const [formStudent, setFormStudent] = useState<Student | null | undefined>(undefined);
   const [archiveReq, setArchiveReq] = useState<{ student: Student; mode: 'archive' | 'restore' } | null>(null);
 
@@ -111,11 +115,60 @@ export default function App() {
     });
   }
 
-  const showToast = useCallback((message: string, opId: string | null) => {
-    setToast({ id: Date.now(), message, opId });
+  const showToast = useCallback((message: string, opId: string | null, opIds?: string[] | null) => {
+    setToast({ id: Date.now(), message, opId, opIds: opIds ?? null });
   }, []);
 
   const closeToast = useCallback(() => setToast(null), []);
+
+  // P2b+M1: при загрузке балансы могли молча починиться (дрейф) —
+  // показываем кратко: первые 3 заметки + «и ещё N» (оба источника: loadState и boot).
+  useEffect(() => {
+    const notes = [...(getLoadRepairNote() ?? []), ...(getBootRepairNote() ?? [])];
+    if (notes.length > 0) {
+      const head = notes.slice(0, 3).join('; ');
+      const tail = notes.length > 3 ? ` и ещё ${notes.length - 3}` : '';
+      sonnerToast.warning(`При загрузке исправлены балансы: ${head}${tail}`);
+    }
+  }, []);
+
+  // Два окна: чужая запись в STORAGE_KEY видна через событие storage.
+  // Без авто-перезагрузки, чтобы не убить ввод, — только предупреждение.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEY) {
+        sonnerToast.warning(
+          'Данные изменены в другом окне — обновите страницу (F5), иначе ваши правки их затрут',
+        );
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  // Ошибки SQLite-флаша видны только в консоли — проверяем синглтон
+  // не чаще раза в минуту (clear = троттлинг) и показываем тост.
+  useEffect(() => {
+    const id = setInterval(() => {
+      const e = getLastFlushError();
+      if (!e) return;
+      clearFlushError();
+      sonnerToast.error(`Не удалось записать данные в файл: ${e.message}`);
+    }, 60000);
+    return () => clearInterval(id);
+  }, []);
+
+  // F5: глобальный поиск ученика Ctrl+K / Cmd+K поверх всего (e.code — не зависит от раскладки).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK') {
+        e.preventDefault();
+        setCommandOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   // Автопроверка обновлений: при запуске + раз в полдня (см. updater.ts).
   // Автоскачивание ВКЛ (по умолчанию): новая версия качается сама,
@@ -165,6 +218,22 @@ export default function App() {
       localRepo.reverseOperation(opId, teacher);
       refresh();
       setToast({ id: Date.now(), message: 'Операция отменена', opId: null });
+    } catch (e) {
+      setToast({ id: Date.now(), message: mapBusinessError(e instanceof Error ? e.message : 'Не удалось отменить'), opId: null });
+    }
+  }
+
+  function handleUndoBulk(opIds: string[]) {
+    try {
+      const { reversed, skipped } = localRepo.bulkReverse(opIds, teacher);
+      refresh();
+      const skipNote =
+        skipped.length > 0
+          ? ` (пропущено ${skipped.length}: ${skipped.slice(0, 3).map((s) => s.reason).join('; ')}${skipped.length > 3 ? ` и ещё ${skipped.length - 3}` : ''})`
+          : '';
+      // L3-фикс: гасим тост сразу — повторный клик «Отменить» дал бы «отменено: 0».
+      closeToast();
+      setToast({ id: Date.now(), message: `Массовое начисление отменено: ${reversed.length}${skipNote}`, opId: null });
     } catch (e) {
       setToast({ id: Date.now(), message: mapBusinessError(e instanceof Error ? e.message : 'Не удалось отменить'), opId: null });
     }
@@ -283,11 +352,11 @@ export default function App() {
                 onArchive={(student, mode) => setArchiveReq({ student, mode })}
                 onCreate={() => setFormStudent(null)}
                 onChanged={refresh}
-                onToast={(m) => showToast(m, null)}
+                onToast={(m, opIds) => showToast(m, null, opIds)}
               />
             )}
             {tab === 'groups' && (
-              <GroupsPage version={version} authorName={teacher} onChanged={refresh} onToast={(m) => showToast(m, null)} />
+              <GroupsPage version={version} authorName={teacher} onChanged={refresh} onToast={(m, opIds) => showToast(m, null, opIds)} />
             )}
             {tab === 'reasons' && <ReasonsPage onToast={(m) => showToast(m, null)} />}
             {tab === 'reports' && (
@@ -319,6 +388,12 @@ export default function App() {
           onDone={showToast}
         />
       )}
+      {commandOpen && (
+        <CommandMenu
+          onClose={() => setCommandOpen(false)}
+          onPick={(st) => { setCommandOpen(false); setOperateStudent(st); }}
+        />
+      )}
       {formStudent !== undefined && (
         <StudentFormDialog
           student={formStudent}
@@ -337,7 +412,7 @@ export default function App() {
         />
       )}
 
-      <ToastHost toast={toast} onUndo={handleUndo} onClose={closeToast} />
+      <ToastHost toast={toast} onUndo={handleUndo} onUndoBulk={handleUndoBulk} onClose={closeToast} />
       <Toaster position="bottom-right" richColors />
     </div>
   );

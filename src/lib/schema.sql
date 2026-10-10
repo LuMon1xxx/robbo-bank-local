@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS operations (
   source_op_type TEXT NULL CHECK (source_op_type IS NULL OR source_op_type IN ('accrual', 'write_off')),
   idempotency_key TEXT NOT NULL UNIQUE,
   correction_of_id TEXT NULL UNIQUE REFERENCES operations (id),
+  -- Ключ bulk-батча для группового undo (nullable, БЕЗ unique: один батч = много строк).
+  bulk_key TEXT NULL,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 

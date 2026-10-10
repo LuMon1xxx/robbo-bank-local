@@ -147,9 +147,17 @@ export const OP_TYPE_RU: Record<Operation['op_type'], string> = {
   reversal: 'Отмена',
 };
 
-/** Экранирование ячейки CSV: кавычки удваиваются, обёртка при ; " \n \r. */
+/**
+ * Экранирование ячейки CSV: кавычки удваиваются, обёртка при ; " \n \r.
+ * Плюс защита от CSV-формул (OWASP classic): если ПЕРВЫЙ символ строки
+ * ∈ {=,+,-,@} — single-quote prefix (`'=1+1`). Без трима: проверяется
+ * именно s[0] после String(v).
+ */
 export function escapeCsvCell(v: string | number | null | undefined): string {
-  const s = v == null ? '' : String(v);
+  let s = v == null ? '' : String(v);
+  if (s.length > 0 && (s[0] === '=' || s[0] === '+' || s[0] === '-' || s[0] === '@')) {
+    s = `'${s}`;
+  }
   if (/[;"\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
 }

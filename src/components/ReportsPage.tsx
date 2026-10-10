@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { Download, Upload } from 'lucide-react';
 import { localRepo, type Operation } from '../lib/localRepo';
+import { RestoreConfirmDialog, type RestoreCounts } from './ConfirmDialog';
 import { formatMSK, mapBusinessError } from '../lib/ui-validation';
 import {
   filterOperationsByPeriod,
@@ -120,19 +121,45 @@ export function ReportsPage({ version, onChanged, onToast }: ReportsPageProps) {
     onToast('Копия JSON сохранена — положите её на флешку');
   }
 
+  const [pendingRestore, setPendingRestore] = useState<{ fileName: string; text: string; counts: RestoreCounts | null } | null>(null);
+
+  function resetRestoreFile() {
+    if (fileRef.current) fileRef.current.value = '';
+  }
+
   async function handleBackupFile(file: File | null) {
     if (!file) return;
     const text = await file.text();
-    if (!window.confirm(`Восстановить данные из «${file.name}»? Текущие данные будут заменены.`)) return;
+    let counts: RestoreCounts | null = null;
     try {
-      localRepo.importJson(text);
+      const parsed = JSON.parse(text) as { students?: unknown; operations?: unknown };
+      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.students) && Array.isArray(parsed.operations)) {
+        counts = { students: parsed.students.length, operations: parsed.operations.length };
+      }
+    } catch {
+      counts = null;
+    }
+    setPendingRestore({ fileName: file.name, text, counts });
+  }
+
+  function cancelRestore() {
+    setPendingRestore(null);
+    resetRestoreFile();
+  }
+
+  function confirmRestore() {
+    if (!pendingRestore) return;
+    const { text } = pendingRestore;
+    setPendingRestore(null);
+    try {
+      const notes = localRepo.importJson(text);
       setReconcile(null);
       onChanged();
-      onToast('Данные восстановлены из JSON');
+      onToast(notes.length > 0 ? `Данные восстановлены из JSON. ${notes.join('; ')}` : 'Данные восстановлены из JSON');
     } catch (e) {
       setError(mapBusinessError(e instanceof Error ? e.message : 'Не удалось восстановить'));
     } finally {
-      if (fileRef.current) fileRef.current.value = '';
+      resetRestoreFile();
     }
   }
 
@@ -254,6 +281,15 @@ export function ReportsPage({ version, onChanged, onToast }: ReportsPageProps) {
           />
         </div>
       </Card>
+
+      {pendingRestore && (
+        <RestoreConfirmDialog
+          fileName={pendingRestore.fileName}
+          counts={pendingRestore.counts}
+          onConfirm={confirmRestore}
+          onCancel={cancelRestore}
+        />
+      )}
     </div>
   );
 }

@@ -39,6 +39,8 @@ export interface Operation {
   source_op_type: 'accrual' | 'write_off' | null;
   idempotency_key: string;
   correction_of_id: string | null;
+  /** Ключ bulk-батча (для группового undo). У старых операций — null. */
+  bulk_key?: string | null;
   created_at: string;
 }
 
@@ -80,6 +82,7 @@ export interface AddOperationInput {
   comment?: string;
   author_name?: string;
   idempotency_key?: string;
+  bulk_key?: string;
 }
 
 export interface BulkAccrualItem {
@@ -89,6 +92,7 @@ export interface BulkAccrualItem {
   comment?: string;
   author_name?: string;
   idempotency_key?: string;
+  bulk_key?: string;
 }
 
 export interface UpdateStudentInput {
@@ -130,12 +134,29 @@ export interface LocalRepo {
   restoreStudent(id: string): Student;
   addOperation(input: AddOperationInput): Operation;
   reverseOperation(operationId: string, author_name?: string): Operation;
-  bulkAccrual(items: BulkAccrualItem[]): Operation[];
+  bulkAccrual(items: BulkAccrualItem[], opts?: { bulkKey?: string }): Operation[];
+  /**
+   * Групповая отмена начислений (skip-invalid-with-report, НЕ all-or-nothing):
+   * валидные цели (существует, op_type==='accrual', не reversal,
+   * ещё не отменена, студент активен) отменяются как в reverseOperation;
+   * невалидные попадают в skipped с причиной. Один persist() в конце.
+   * Пустой вход → { reversed: [], skipped: [] }. Уход в минус разрешён.
+   */
+  bulkReverse(
+    operationIds: string[],
+    author_name?: string,
+  ): { reversed: Operation[]; skipped: { id: string; reason: string }[] };
   listOperations(filter?: { student_id?: string; op_type?: OpType }): Operation[];
   listReasons(): ReasonTemplate[];
   /** Причины из UI: создать (id = max+1). */
   createReason(input: { label: string; kind: ReasonKind; default_amount: number }): ReasonTemplate;
-  /** Причины из UI: название/вид/сумма (история старых операций не трогается). */
+  /**
+   * Причины из UI: название/сумма (label/default_amount) меняются свободно.
+   * Смена kind запрещена, пока причина используется (есть операции или
+   * пресеты с этим reason_id) — кидает ValidationError: создайте новую
+   * причину и выключите эту через setReasonActive. История старых
+   * операций не трогается.
+   */
   updateReason(id: number, input: { label: string; kind: ReasonKind; default_amount: number }): ReasonTemplate;
   /** Причины из UI: показать/скрыть в диалогах (is_active). */
   setReasonActive(id: number, is_active: boolean): ReasonTemplate;
@@ -153,7 +174,13 @@ export interface LocalRepo {
   updatePreset(id: string, input: { label: string; amount: number; reason_id?: number | null }): OperationPreset;
   deletePreset(id: string): void;
   exportJson(): string;
-  importJson(json: string): void;
+  /**
+   * P2b: импорт с двухуровневой валидацией. Структурные поломки —
+   * throw ValidationError (состояние не тронуто). Дрейф балансов —
+   * НЕ reject: балансы пересчитываются по операциям, возвращается
+   * список человекочитаемых заметок о починке (пустой если всё чисто).
+   */
+  importJson(json: string): string[];
   /** WP1: глубокая копия всего состояния (для SQLite-снапшотов). */
   getSnapshot(): DbState;
   /** WP1: полная замена состояния с валидацией (как importJson). */
@@ -244,27 +271,81 @@ function seededState(): DbState {
 
 export const STORAGE_KEY = 'robbo-bank-local:v1';
 
+/** Карантин сырого JSON (best-effort): старт приложения важнее. */
+function quarantineRaw(raw: string | null): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(
+        `${STORAGE_KEY}:quarantine`,
+        JSON.stringify({ at: new Date().toISOString(), raw }),
+      );
+    }
+  } catch {
+    // ignore: карантин не должен ронять загрузку
+  }
+}
+
+/**
+ * Заметки о починке дрейфа в loadState (M1): синглтон создаётся при импорте
+ * модуля — раньше, чем UI может показать тост. App забирает их при старте.
+ */
+let lastLoadRepair: string[] | null = null;
+
+/** Забрать и очистить заметки loadState-починки (null — чинить было нечего). */
+export function getLoadRepairNote(): string[] | null {
+  const notes = lastLoadRepair;
+  lastLoadRepair = null;
+  return notes;
+}
+
 function loadState(): DbState {
   try {
     const raw =
       typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
     if (raw) {
-      const parsed = JSON.parse(raw) as DbState;
-      if (Array.isArray(parsed.students) && Array.isArray(parsed.operations)) {
-        return {
-          ...seededState(),
-          ...parsed,
-          reasons:
-            parsed.reasons && parsed.reasons.length > 0
-              ? parsed.reasons
-              : seededState().reasons,
-          teachers:
-            parsed.teachers && parsed.teachers.length > 0
-              ? parsed.teachers
-              : seededState().teachers,
-          presets: Array.isArray(parsed.presets) ? parsed.presets : [],
-        };
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw) as DbState;
+      } catch {
+        // Битый JSON: в карантин, стартуем с сидов.
+        quarantineRaw(raw);
+        return seededState();
       }
+      // P2b: структурно битое — в карантин + сиды; дрейф балансов —
+      // молча чиним (console.warn), состояние не теряем.
+      const checked = validateSnapshot(parsed);
+      if (checked.errors.length > 0) {
+        quarantineRaw(raw);
+        return seededState();
+      }
+      const src = parsed as DbState;
+      const candidate: DbState = {
+        ...seededState(),
+        ...src,
+        reasons:
+          src.reasons && src.reasons.length > 0 ? src.reasons : seededState().reasons,
+        teachers:
+          src.teachers && src.teachers.length > 0 ? src.teachers : seededState().teachers,
+        presets: Array.isArray(src.presets) ? src.presets : [],
+      };
+      if (checked.drift.length > 0) {
+        const sums = new Map<string, number>();
+        for (const o of candidate.operations) {
+          sums.set(o.student_id, (sums.get(o.student_id) ?? 0) + snapshotOperationEffect(o));
+        }
+        for (const st of candidate.students) {
+          const expected = sums.get(st.id) ?? 0;
+          if (st.balance !== expected) st.balance = expected;
+        }
+        // M1-фикс: починка видна в UI — заметки для тоста при старте
+        // (единая политика дрейфа: repair + видимое уведомление).
+        lastLoadRepair = driftRepairNotes(candidate, checked.drift);
+        console.warn(
+          `[localRepo] loadState: healed balance drift for ${checked.drift.length} student(s)`,
+        );
+        saveState(candidate);
+      }
+      return candidate;
     }
   } catch {
     // fall through to seeded in-memory state
@@ -289,30 +370,51 @@ function cloneState(state: DbState): DbState {
 
 /**
  * Нормализация входящего снапшота (общая для importJson/replaceAll):
- * students/operations обязательны, пустые reasons/teachers откатываются
- * на сиды, остальное — на []. `source` — префикс текста ошибок
- * ('importJson' — legacy-сообщения сохраняет RU-маппинг в ui-validation).
+ * сначала полная validateSnapshot — структурные поломки кидают
+ * ValidationError полным списком (`${source}: ` + join('; ') + счётчик
+ * `; and N more` при >20), состояние вызывателя не тронуто (throw до
+ * присвоения). Дрейф балансов — НЕ ошибка: балансы пересчитываются
+ * по Σ эффектов операций в НОРМАЛИЗОВАННОЙ копии (вход не мутируется).
+ * Пустые reasons/teachers откатываются на сиды, остальное — на [].
+ * `source` — префикс текста ошибок ('importJson'/'replaceAll' —
+ * префиксы сохраняет RU-маппинг в ui-validation).
  */
 function normalizeSnapshot(parsed: DbState, source: string): DbState {
-  if (!Array.isArray(parsed.students) || !Array.isArray(parsed.operations)) {
-    throw new ValidationError(`${source}: missing students/operations arrays`);
+  const checked = validateSnapshot(parsed);
+  if (checked.errors.length > 0) {
+    const tail =
+      checked.errors.length > 20 ? `; and ${checked.errors.length - 20} more` : '';
+    throw new ValidationError(`${source}: ` + checked.errors.join('; ') + tail);
   }
-  return {
-    students: parsed.students,
-    operations: parsed.operations,
+  const norm: DbState = {
+    students: parsed.students.map((s) => ({ ...s })),
+    operations: parsed.operations.map((o) => ({ ...o })),
     reasons:
-      parsed.reasons && parsed.reasons.length > 0 ? parsed.reasons : seededState().reasons,
+      parsed.reasons && parsed.reasons.length > 0
+        ? parsed.reasons.map((r) => ({ ...r }))
+        : seededState().reasons,
     teachers:
-      parsed.teachers && parsed.teachers.length > 0 ? parsed.teachers : seededState().teachers,
+      parsed.teachers && parsed.teachers.length > 0
+        ? parsed.teachers.map((t) => ({ ...t }))
+        : seededState().teachers,
     groups: (parsed.groups ?? []).map((g) => ({
       id: Number(g.id) || 0,
       name: typeof g.name === 'string' ? g.name : '',
       weekday: typeof g.weekday === 'string' ? g.weekday : '',
       time: typeof g.time === 'string' ? g.time : '',
     })),
-    group_members: parsed.group_members ?? [],
-    presets: parsed.presets ?? [],
+    group_members: (parsed.group_members ?? []).map((m) => ({ ...m })),
+    presets: (parsed.presets ?? []).map((p) => ({ ...p })),
   };
+  // Дрейф чиним в копии: баланс = Σ эффектов операций ученика.
+  const sums = new Map<string, number>();
+  for (const o of norm.operations) {
+    sums.set(o.student_id, (sums.get(o.student_id) ?? 0) + snapshotOperationEffect(o));
+  }
+  for (const st of norm.students) {
+    st.balance = sums.get(st.id) ?? 0;
+  }
+  return norm;
 }
 
 // ---------------------------------------------------------------------------
@@ -347,6 +449,8 @@ function nowIso(): string {
 export const MIN_AMOUNT = 1;
 export const MAX_AMOUNT = 100000;
 export const MAX_GROUP_LEN = 10;
+/** Лимит комментария в repo (UI-лимит 500 — первый рубеж, здесь — страховка). */
+export const MAX_COMMENT_LEN = 5000;
 
 export function assertAmount(amount: unknown): asserts amount is number {
   if (typeof amount !== 'number' || !Number.isInteger(amount)) {
@@ -360,6 +464,15 @@ export function assertAmount(amount: unknown): asserts amount is number {
 function assertFullName(full_name: unknown): asserts full_name is string {
   if (typeof full_name !== 'string' || full_name.trim().length === 0) {
     throw new ValidationError('full_name is required');
+  }
+}
+
+/** Комментарий длиннее MAX_COMMENT_LEN — reject (UI держит 500, repo страхует). */
+function assertComment(comment: unknown): void {
+  if (typeof comment === 'string' && comment.length > MAX_COMMENT_LEN) {
+    throw new ValidationError(
+      `comment must be at most ${MAX_COMMENT_LEN} characters`,
+    );
   }
 }
 
@@ -406,6 +519,342 @@ function assertReasonCompatible(reason: ReasonTemplate, op_type: 'accrual' | 'wr
 }
 
 // ---------------------------------------------------------------------------
+// Валидация снапшотов P2b (чистая): structural errors vs drift балансов
+// ---------------------------------------------------------------------------
+
+/** Расхождение баланса с суммой эффектов операций (НЕ structural-ошибка). */
+export interface SnapshotDrift {
+  student_id: string;
+  expected: number;
+  actual: number;
+}
+
+export interface SnapshotValidation {
+  errors: string[];
+  drift: SnapshotDrift[];
+}
+
+/**
+ * Зеркало reports.operationEffect (5-строчная копия осознанно: reports
+ * импортирует типы из localRepo, runtime-импорт reports сюда дал бы цикл).
+ */
+function snapshotOperationEffect(op: {
+  op_type?: unknown;
+  amount?: unknown;
+  source_op_type?: unknown;
+}): number {
+  const amount = typeof op.amount === 'number' ? op.amount : 0;
+  if (op.op_type === 'accrual') return amount;
+  if (op.op_type === 'write_off') return -amount;
+  return op.source_op_type === 'accrual' ? -amount : amount;
+}
+
+/**
+ * Чистая проверка снапшота (импорт/бэкап/boot). Формат ошибок — короткие
+ * английские snake-фразы, совместимые с RU-маппингом в ui-validation
+ * (префикс источника `importJson: `/`replaceAll: ` добавляет вызыватель).
+ * Drift балансов возвращается отдельно и ошибкой НЕ считается.
+ */
+export function validateSnapshot(s: unknown): SnapshotValidation {
+  const errors: string[] = [];
+  const drift: SnapshotDrift[] = [];
+  if (typeof s !== 'object' || s === null) {
+    return { errors: ['missing students/operations arrays'], drift };
+  }
+  const o = s as Record<string, unknown>;
+  if (!Array.isArray(o['students']) || !Array.isArray(o['operations'])) {
+    return { errors: ['missing students/operations arrays'], drift };
+  }
+  const students = o['students'] as Record<string, unknown>[];
+  const operations = o['operations'] as Record<string, unknown>[];
+  const reasons = Array.isArray(o['reasons'])
+    ? (o['reasons'] as Record<string, unknown>[])
+    : [];
+  const presets = Array.isArray(o['presets'])
+    ? (o['presets'] as Record<string, unknown>[])
+    : [];
+  const groups = Array.isArray(o['groups'])
+    ? (o['groups'] as Record<string, unknown>[])
+    : [];
+
+  // ---- students ----
+  const studentIds = new Set<string>();
+  const seenStudentIds = new Set<string>();
+  for (const raw of students) {
+    const st = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+    const id = st['id'];
+    if (typeof id !== 'string' || id.trim() === '') {
+      errors.push('student id is required');
+      continue;
+    }
+    if (seenStudentIds.has(id)) {
+      errors.push(`duplicate student id: ${id}`);
+    } else {
+      seenStudentIds.add(id);
+      studentIds.add(id);
+    }
+    if (typeof st['full_name'] !== 'string' || (st['full_name'] as string).trim() === '') {
+      errors.push(`student ${id}: full_name is required`);
+    }
+    if (typeof st['group_name'] !== 'string') {
+      errors.push(`student ${id}: group_name is required`);
+    } else if ((st['group_name'] as string).length > MAX_GROUP_LEN) {
+      errors.push(`student ${id}: group_name must be at most ${MAX_GROUP_LEN} characters`);
+    }
+    if (st['status'] !== 'active' && st['status'] !== 'archived') {
+      errors.push(`student ${id}: student status must be active or archived`);
+    }
+    if (
+      typeof st['created_at'] !== 'string' ||
+      Number.isNaN(Date.parse(st['created_at'] as string))
+    ) {
+      errors.push(`student ${id}: student created_at is invalid`);
+    }
+    if (!Number.isInteger(st['balance'])) {
+      errors.push(`student ${id}: student balance must be an integer`);
+    }
+  }
+
+  // ---- reasons (до операций: нужны reasonIds для FK-проверок) ----
+  const reasonIds = new Set<number>();
+  const seenReasonIds = new Set<number>();
+  const seenReasonLabels = new Set<string>();
+  const reasonById = new Map<number, Record<string, unknown>>();
+  for (const raw of reasons) {
+    const r = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+    const rid = r['id'];
+    const ridNum = typeof rid === 'number' ? rid : Number.NaN;
+    if (!Number.isInteger(ridNum) || ridNum <= 0) {
+      errors.push('reason id must be a positive integer');
+      continue;
+    }
+    if (seenReasonIds.has(ridNum)) {
+      errors.push(`duplicate reason id: ${ridNum}`);
+    } else {
+      seenReasonIds.add(ridNum);
+      reasonIds.add(ridNum);
+      reasonById.set(ridNum, r);
+    }
+    const label = typeof r['label'] === 'string' ? (r['label'] as string).trim() : '';
+    if (label === '') {
+      errors.push(`reason ${ridNum}: reason label is required`);
+    } else {
+      if (label.length > 40) {
+        errors.push(`reason ${ridNum}: reason label must be at most 40 characters`);
+      }
+      const low = label.toLowerCase();
+      if (seenReasonLabels.has(low)) {
+        errors.push(`reason already exists: ${label}`);
+      } else {
+        seenReasonLabels.add(low);
+      }
+    }
+    if (r['kind'] !== 'accrual' && r['kind'] !== 'write_off' && r['kind'] !== 'any') {
+      errors.push(`reason ${ridNum}: reason kind must be accrual, write_off or any`);
+    }
+    try {
+      assertAmount(r['default_amount']);
+    } catch (e) {
+      errors.push(`reason ${ridNum}: ${e instanceof Error ? e.message : 'invalid default_amount'}`);
+    }
+    if (typeof r['is_active'] !== 'boolean') {
+      errors.push(`reason ${ridNum}: reason is_active must be a boolean`);
+    }
+  }
+
+  // ---- operations ----
+  const opIdCounts = new Map<string, number>();
+  const seenKeys = new Set<string>();
+  const opById = new Map<string, Record<string, unknown>>();
+  for (const raw of operations) {
+    const op = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+    if (typeof op['id'] === 'string' && op['id']) {
+      opIdCounts.set(op['id'] as string, (opIdCounts.get(op['id'] as string) ?? 0) + 1);
+      if (!opById.has(op['id'] as string)) opById.set(op['id'] as string, op);
+    }
+  }
+  const reversalTargets = new Set<string>();
+  for (const raw of operations) {
+    const op = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+    const oid =
+      typeof op['id'] === 'string' && op['id'] ? (op['id'] as string) : '#unknown';
+    if (typeof op['id'] !== 'string' || (op['id'] as string).trim() === '') {
+      errors.push('operation id is required');
+    } else if ((opIdCounts.get(op['id'] as string) ?? 0) > 1) {
+      errors.push(`duplicate operation id: ${op['id']}`);
+    }
+    const key = op['idempotency_key'];
+    if (typeof key !== 'string' || key.trim() === '') {
+      errors.push(`operation ${oid}: idempotency_key is required`);
+    } else if (seenKeys.has(key)) {
+      errors.push(`operation ${oid}: duplicate idempotency_key: ${key}`);
+    } else {
+      seenKeys.add(key);
+    }
+    try {
+      assertAmount(op['amount']);
+    } catch (e) {
+      errors.push(`operation ${oid}: ${e instanceof Error ? e.message : 'invalid amount'}`);
+    }
+    if (op['op_type'] !== 'accrual' && op['op_type'] !== 'write_off' && op['op_type'] !== 'reversal') {
+      errors.push(`operation ${oid}: operation op_type must be accrual, write_off or reversal`);
+    }
+    if (typeof op['student_id'] !== 'string' || !studentIds.has(op['student_id'] as string)) {
+      errors.push(`operation ${oid}: unknown student_id: ${String(op['student_id'])}`);
+    }
+    if (op['reason_id'] != null && !reasonIds.has(op['reason_id'] as number)) {
+      errors.push(`operation ${oid}: unknown reason_id: ${String(op['reason_id'])}`);
+    }
+    if (op['correction_of_id'] != null) {
+      const targetId = op['correction_of_id'] as string;
+      const target = opById.get(targetId);
+      if (!target) {
+        errors.push(`operation ${oid}: unknown operation: ${String(targetId)}`);
+      } else {
+        if (target['op_type'] === 'reversal') {
+          errors.push(`operation ${oid}: cannot reverse a reversal operation`);
+        }
+        if (reversalTargets.has(targetId)) {
+          errors.push(`operation ${oid}: operation was already reversed`);
+        } else {
+          reversalTargets.add(targetId);
+        }
+        if (op['source_op_type'] !== target['op_type']) {
+          errors.push(`operation ${oid}: reversal source_op_type mismatch`);
+        }
+      }
+    }
+  }
+
+  // ---- presets ----
+  const seenPresetIds = new Set<string>();
+  const seenPresetLabels = new Set<string>();
+  for (const raw of presets) {
+    const p = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+    const pid = typeof p['id'] === 'string' && p['id'] ? (p['id'] as string) : '#unknown';
+    if (typeof p['id'] !== 'string' || (p['id'] as string).trim() === '') {
+      errors.push('preset id is required');
+    } else if (seenPresetIds.has(p['id'] as string)) {
+      errors.push(`duplicate preset id: ${p['id']}`);
+    } else {
+      seenPresetIds.add(p['id'] as string);
+    }
+    const label = typeof p['label'] === 'string' ? (p['label'] as string).trim() : '';
+    if (label === '') {
+      errors.push(`preset ${pid}: preset label is required`);
+    } else {
+      if (label.length > 40) {
+        errors.push(`preset ${pid}: preset label must be at most 40 characters`);
+      }
+      const low = label.toLowerCase();
+      if (seenPresetLabels.has(low)) {
+        errors.push(`preset already exists: ${label}`);
+      } else {
+        seenPresetLabels.add(low);
+      }
+    }
+    try {
+      assertAmount(p['amount']);
+    } catch (e) {
+      errors.push(`preset ${pid}: ${e instanceof Error ? e.message : 'invalid amount'}`);
+    }
+    if (p['reason_id'] != null) {
+      const reason = reasonById.get(p['reason_id'] as number);
+      if (!reason) {
+        errors.push(`preset ${pid}: unknown reason_id: ${String(p['reason_id'])}`);
+      } else if (reason['kind'] !== 'accrual' && reason['kind'] !== 'any') {
+        errors.push(
+          `preset ${pid}: reason "${String(reason['label'])}" cannot be used for accrual`,
+        );
+      }
+    }
+  }
+
+  // ---- groups ----
+  const seenGroupIds = new Set<string>();
+  const seenGroupNames = new Set<string>();
+  for (const raw of groups) {
+    const g = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+    const gid = String(g['id']);
+    if (seenGroupIds.has(gid)) {
+      errors.push(`duplicate group id: ${gid}`);
+    } else {
+      seenGroupIds.add(gid);
+    }
+    const name = typeof g['name'] === 'string' ? (g['name'] as string).trim() : '';
+    if (name === '') {
+      errors.push('group_name is required');
+    } else {
+      if (name.length > MAX_GROUP_LEN) {
+        errors.push(`group_name must be at most ${MAX_GROUP_LEN} characters`);
+      }
+      if (seenGroupNames.has(name)) {
+        errors.push(`group already exists: ${name}`);
+      } else {
+        seenGroupNames.add(name);
+      }
+    }
+    const weekday = typeof g['weekday'] === 'string' ? g['weekday'] : '';
+    if (weekday !== '' && !(WEEKDAYS as readonly string[]).includes(weekday)) {
+      errors.push(`group ${name || gid}: group weekday must be one of ${WEEKDAYS.join(', ')}`);
+    }
+    const time = typeof g['time'] === 'string' ? g['time'] : '';
+    if (time !== '' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+      errors.push(`group ${name || gid}: group time must be HH:MM`);
+    }
+  }
+
+  // ---- drift: balance ≠ Σ эффектов (НЕ errors) ----
+  const sums = new Map<string, number>();
+  for (const raw of operations) {
+    const op = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+    if (typeof op['student_id'] !== 'string') continue;
+    const sid = op['student_id'] as string;
+    sums.set(sid, (sums.get(sid) ?? 0) + snapshotOperationEffect(op));
+  }
+  for (const raw of students) {
+    const st = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+    if (typeof st['id'] !== 'string' || !st['id'] || !Number.isInteger(st['balance'])) continue;
+    const expected = sums.get(st['id'] as string) ?? 0;
+    if (expected !== (st['balance'] as number)) {
+      drift.push({
+        student_id: st['id'] as string,
+        expected,
+        actual: st['balance'] as number,
+      });
+    }
+  }
+  return { errors, drift };
+}
+
+/**
+ * Человекочитаемые заметки о починке дрейфа (для importJson/boot-тоста):
+ * `Баланс «ФИО»: было X, стало Y (пересчитан по операциям)`.
+ * Терпит битый вход (нет массива students → имена = id).
+ */
+export function driftRepairNotes(s: unknown, drift: SnapshotDrift[]): string[] {
+  const names = new Map<string, string>();
+  if (typeof s === 'object' && s !== null) {
+    const arr = (s as Record<string, unknown>)['students'];
+    if (Array.isArray(arr)) {
+      for (const raw of arr) {
+        const st = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<
+          string,
+          unknown
+        >;
+        if (typeof st['id'] === 'string' && typeof st['full_name'] === 'string') {
+          names.set(st['id'], st['full_name']);
+        }
+      }
+    }
+  }
+  return drift.map(
+    (d) =>
+      `Баланс «${names.get(d.student_id) ?? d.student_id}»: было ${d.actual}, стало ${d.expected} (пересчитан по операциям)`,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Repository implementation
 // ---------------------------------------------------------------------------
 
@@ -441,6 +890,27 @@ export function createLocalRepo(): LocalRepo {
     assertGroupName(title);
     return title;
   }
+
+  /**
+   * Общая конструкция reversal-операции (цель уже проверена вызывателем).
+   * Reversal инвертирует балансный эффект; уход в минус разрешён
+   * (проверки достаточности средств нет).
+   */
+  const buildReversal = (target: Operation, author_name?: string): Operation => ({
+    id: newId(),
+    student_id: target.student_id,
+    op_type: 'reversal',
+    amount: target.amount,
+    reason_id: null,
+    comment: `Reversal of ${target.id}`,
+    author_name: author_name ?? '',
+    // Вызыватели гарантируют: цель — не reversal (проверено до вызова).
+    source_op_type: target.op_type as 'accrual' | 'write_off',
+    idempotency_key: newId(),
+    correction_of_id: target.id,
+    bulk_key: `undo:${target.bulk_key ?? newId()}`,
+    created_at: nowIso(),
+  });
 
   return {
     createStudent(input: CreateStudentInput): Student {
@@ -519,6 +989,7 @@ export function createLocalRepo(): LocalRepo {
 
     addOperation(input: AddOperationInput): Operation {
       assertAmount(input.amount);
+      assertComment(input.comment);
       const student = getStudentOrThrow(input.student_id);
       if (student.status !== 'active') {
         throw new ValidationError('student is archived');
@@ -546,6 +1017,7 @@ export function createLocalRepo(): LocalRepo {
         source_op_type: null,
         idempotency_key: input.idempotency_key ?? newId(),
         correction_of_id: null,
+        bulk_key: input.bulk_key ?? null,
         created_at: nowIso(),
       };
       student.balance += input.op_type === 'accrual' ? input.amount : -input.amount;
@@ -568,35 +1040,70 @@ export function createLocalRepo(): LocalRepo {
       if (student.status === 'archived') {
         throw new ValidationError('cannot reverse operation of an archived student');
       }
-      // Reversal inverts the balance effect. Reversing an accrual may drive
-      // the balance negative — that is allowed (no insufficient-funds check).
-      const reversal: Operation = {
-        id: newId(),
-        student_id: student.id,
-        op_type: 'reversal',
-        amount: target.amount,
-        reason_id: null,
-        comment: `Reversal of ${target.id}`,
-        author_name: author_name ?? '',
-        source_op_type: target.op_type,
-        idempotency_key: newId(),
-        correction_of_id: target.id,
-        created_at: nowIso(),
-      };
+      const reversal = buildReversal(target, author_name);
       student.balance += target.op_type === 'accrual' ? -target.amount : target.amount;
       state.operations.push(reversal);
       persist();
       return { ...reversal };
     },
 
-    bulkAccrual(items: BulkAccrualItem[]): Operation[] {
+    bulkReverse(
+      operationIds: string[],
+      author_name?: string,
+    ): { reversed: Operation[]; skipped: { id: string; reason: string }[] } {
+      const reversed: Operation[] = [];
+      const skipped: { id: string; reason: string }[] = [];
+      for (const id of operationIds) {
+        const target = state.operations.find((o) => o.id === id);
+        if (!target) {
+          skipped.push({ id, reason: `unknown operation: ${id}` });
+          continue;
+        }
+        // Групповое undo — только начисления (как bulkAccrual наоборот).
+        if (target.op_type !== 'accrual') {
+          skipped.push({ id, reason: `not an accrual operation: ${id}` });
+          continue;
+        }
+        if (target.correction_of_id != null) {
+          skipped.push({ id, reason: `cannot reverse a reversal operation: ${id}` });
+          continue;
+        }
+        if (state.operations.some((o) => o.correction_of_id === target.id)) {
+          skipped.push({ id, reason: `operation was already reversed: ${id}` });
+          continue;
+        }
+        const student = state.students.find((s) => s.id === target.student_id);
+        if (!student) {
+          skipped.push({ id, reason: `unknown student_id: ${target.student_id}` });
+          continue;
+        }
+        if (student.status !== 'active') {
+          skipped.push({ id, reason: `student is archived: ${target.student_id}` });
+          continue;
+        }
+        const reversal = buildReversal(target, author_name);
+        student.balance -= target.amount;
+        state.operations.push(reversal);
+        reversed.push({ ...reversal });
+      }
+      persist();
+      return { reversed, skipped };
+    },
+
+    bulkAccrual(items: BulkAccrualItem[], opts?: { bulkKey?: string }): Operation[] {
       // All-or-nothing: validate everything against a balance preview first.
+      // Недостающие per-item ключи деривируются из opts.bulkKey
+      // (`${bulkKey}:${student_id}:${index}`), иначе — как раньше (newId).
+      const effectiveKeys = items.map((item, index) =>
+        item.idempotency_key ?? (opts?.bulkKey ? `${opts.bulkKey}:${item.student_id}:${index}` : newId()),
+      );
       const preview = new Map<string, number>(
         state.students.map((s) => [s.id, s.balance]),
       );
       const seenKeys = new Set<string>();
-      for (const item of items) {
+      for (const [i, item] of items.entries()) {
         assertAmount(item.amount);
+        assertComment(item.comment);
         if (!preview.has(item.student_id)) {
           throw new ValidationError(`unknown student_id: ${item.student_id}`);
         }
@@ -607,21 +1114,38 @@ export function createLocalRepo(): LocalRepo {
         if (item.reason_id != null) {
           assertReasonCompatible(findReason(state.reasons, item.reason_id), 'accrual');
         }
-        if (item.idempotency_key) {
-          if (seenKeys.has(item.idempotency_key)) {
-            throw new ValidationError(`duplicate idempotency_key in bulk: ${item.idempotency_key}`);
-          }
-          seenKeys.add(item.idempotency_key);
-          if (state.operations.some((o) => o.idempotency_key === item.idempotency_key)) {
-            throw new ValidationError(
-              `idempotency_key already exists: ${item.idempotency_key}`,
-            );
-          }
+        const key = effectiveKeys[i];
+        if (seenKeys.has(key)) {
+          throw new ValidationError(`duplicate idempotency_key in bulk: ${key}`);
         }
+        seenKeys.add(key);
         preview.set(item.student_id, (preview.get(item.student_id) ?? 0) + item.amount);
       }
+      // Дедуп против state: без bulkKey — throw на первом дубле (как раньше);
+      // с bulkKey — полный сет совпал → идемпотентный повтор без эффекта,
+      // частичное совпадение → throw.
+      const matched = effectiveKeys.map((key) =>
+        state.operations.find((o) => o.idempotency_key === key) ?? null,
+      );
+      if (opts?.bulkKey) {
+        const hits = matched.filter((m) => m !== null);
+        if (hits.length === effectiveKeys.length && hits.length > 0) {
+          return hits.map((m) => ({ ...m }));
+        }
+        if (hits.length > 0) {
+          throw new ValidationError(
+            `bulkKey "${opts.bulkKey}" partially applied: ${hits.length} of ${effectiveKeys.length} already exist`,
+          );
+        }
+      } else {
+        for (const key of effectiveKeys) {
+          if (state.operations.some((o) => o.idempotency_key === key)) {
+            throw new ValidationError(`idempotency_key already exists: ${key}`);
+          }
+        }
+      }
       // All valid — apply.
-      const created: Operation[] = items.map((item) => {
+      const created: Operation[] = items.map((item, i) => {
         const student = getStudentOrThrow(item.student_id);
         const op: Operation = {
           id: newId(),
@@ -632,8 +1156,9 @@ export function createLocalRepo(): LocalRepo {
           comment: item.comment ?? '',
           author_name: item.author_name ?? '',
           source_op_type: null,
-          idempotency_key: item.idempotency_key ?? newId(),
+          idempotency_key: effectiveKeys[i],
           correction_of_id: null,
+          bulk_key: item.bulk_key ?? opts?.bulkKey ?? null,
           created_at: nowIso(),
         };
         student.balance += item.amount;
@@ -848,6 +1373,18 @@ export function createLocalRepo(): LocalRepo {
       if (state.reasons.some((x) => x.id !== id && x.label.toLowerCase() === label.toLowerCase())) {
         throw new ValidationError(`reason already exists: ${label}`);
       }
+      // Смена kind у используемой причины ломает совместимость старых
+      // операций/пресетов (reason↔op_type), поэтому запрещена: label и
+      // default_amount при этом меняются свободно.
+      if (input.kind !== r.kind) {
+        const ops = state.operations.filter((o) => o.reason_id === id).length;
+        const prs = state.presets.filter((p) => p.reason_id === id).length;
+        if (ops > 0 || prs > 0) {
+          throw new ValidationError(
+            'reason kind cannot be changed while in use: create a new reason and deactivate this one',
+          );
+        }
+      }
       r.label = label;
       r.kind = input.kind;
       r.default_amount = input.default_amount;
@@ -887,15 +1424,20 @@ export function createLocalRepo(): LocalRepo {
       return JSON.stringify(state, null, 2);
     },
 
-    importJson(json: string): void {
+    importJson(json: string): string[] {
       let parsed: DbState;
       try {
         parsed = JSON.parse(json) as DbState;
       } catch {
         throw new ValidationError('importJson: invalid JSON');
       }
+      // Дрейф считаем ДО нормализации (было/стало); структурные ошибки
+      // кидает normalizeSnapshot — состояние при этом не тронуто.
+      const pre = validateSnapshot(parsed);
+      const notes = driftRepairNotes(parsed, pre.drift);
       state = normalizeSnapshot(parsed, 'importJson');
       persist();
+      return notes;
     },
 
     getSnapshot(): DbState {

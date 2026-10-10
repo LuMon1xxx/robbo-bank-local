@@ -31,7 +31,7 @@ interface StudentsPageProps {
   onArchive: (student: Student, mode: 'archive' | 'restore') => void;
   onCreate: () => void;
   onChanged: () => void;
-  onToast: (message: string) => void;
+  onToast: (message: string, opIds?: string[] | null) => void;
 }
 
 /** Ученики: поиск, фильтры, таблица, галочки + массовые действия, пагинация по 50, импорт Excel. */
@@ -138,6 +138,17 @@ export function StudentsPage({ version, authorName, onOpenCard, onOperate, onEdi
     if (selectedIds.size === 0) return;
     setBulkError(null);
     const ids = [...selectedIds];
+    // Pre-check: все id существуют + имя группы валидно — иначе не применяем ничего.
+    const target = moveManyValue.trim();
+    if (target.length > 10) {
+      setBulkError('Название группы — не более 10 символов');
+      return;
+    }
+    const missing = ids.filter((id) => !localRepo.getStudent(id));
+    if (missing.length > 0) {
+      setBulkError(`Не перенесены (${missing.length}): ${missing.slice(0, 5).map(nameOf).join(', ')}${missing.length > 5 ? ` и ещё ${missing.length - 5}` : ''}`);
+      return;
+    }
     const failed: string[] = [];
     for (const id of ids) {
       try {
@@ -160,15 +171,20 @@ export function StudentsPage({ version, authorName, onOpenCard, onOperate, onEdi
     if (selectedIds.size === 0) return;
     setBulkError(null);
     const ids = [...selectedIds];
+    // Pre-check: все id существуют — иначе не применяем ничего.
+    const missing = ids.filter((id) => !localRepo.getStudent(id));
+    if (missing.length > 0) {
+      setBulkError(`Не убраны в архив (${missing.length}): ${missing.slice(0, 5).map(nameOf).join(', ')}`);
+      return;
+    }
     const failed: string[] = [];
     for (const id of ids) {
       try {
         localRepo.archiveStudent(id);
-      } catch (e) {
+      } catch {
         failed.push(nameOf(id));
       }
     }
-    void failed;
     setSelectedIds(new Set());
     setArchiveManyOpen(false);
     onChanged();
@@ -392,7 +408,7 @@ export function StudentsPage({ version, authorName, onOpenCard, onOperate, onEdi
           selectedIds={[...selectedIds]}
           studentName={nameOf}
           authorName={authorName}
-          onDone={(m) => { setSelectedIds(new Set()); onToast(m); }}
+          onDone={(m, opIds) => { setSelectedIds(new Set()); onToast(m, opIds); }}
           onError={(m) => setBulkError(m)}
           onApplied={onChanged}
           extraActions={

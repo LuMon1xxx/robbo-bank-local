@@ -16,13 +16,57 @@ const RU_MAP: Record<string, string> = {
   'student is archived': 'Ученик в архиве — операции недоступны',
   'importjson: invalid json': 'Некорректный JSON для импорта',
   'importjson: missing students/operations arrays': 'В файле нет учеников/операций',
+  'replaceall: missing students/operations arrays': 'В данных нет учеников/операций',
+  'missing students/operations arrays': 'В файле нет учеников/операций',
   'group_name is required': 'Укажите название группы',
   'reason label is required': 'Укажите название причины',
   'reason label must be at most 40 characters': 'Название причины — не более 40 символов',
+  // P2b: смена kind у используемой причины + длинные комментарии.
+  'reason kind cannot be changed while in use: create a new reason and deactivate this one':
+    'Нельзя сменить тип используемой причины — создайте новую и выключите эту',
+  'comment must be at most 5000 characters': 'Комментарий — не более 5000 символов',
+  // P2b: validateSnapshot (snake-фразы; в composite-сообщениях ищутся через includes).
+  'student id is required': 'У ученика нет id',
+  'student status must be active or archived': 'Некорректный статус ученика',
+  'student created_at is invalid': 'Некорректная дата создания ученика',
+  'student balance must be an integer': 'Баланс ученика должен быть целым числом',
+  'operation id is required': 'У операции нет id',
+  'idempotency_key is required': 'У операции нет ключа идемпотентности',
+  'operation op_type must be accrual, write_off or reversal': 'Некорректный тип операции',
+  'reversal source_op_type mismatch': 'Отмена не совпадает с исходной операцией',
+  'reason id must be a positive integer': 'Некорректный id причины',
+  'reason kind must be accrual, write_off or any': 'Некорректный тип причины',
+  'reason is_active must be a boolean': 'Некорректный флаг активности причины',
+  'preset id is required': 'У шаблона нет id',
+  'preset label is required': 'Укажите название шаблона',
+  'preset label must be at most 40 characters': 'Название шаблона — не более 40 символов',
+  'group id is required': 'У группы нет id',
+  'group weekday must be one of': 'Некорректный день занятий группы',
+  'group time must be hh:mm': 'Время занятий — в формате ЧЧ:ММ',
 };
+
+/**
+ * Составные ошибки импорта (`importJson: a; b; …`) — маппим каждый сегмент
+ * отдельно, чтобы контекст `operation x: …` не съедал перевод.
+ * Одиночные сообщения идут обычным путём (legacy-ключи с префиксом целы).
+ */
+function splitImportComposite(message: string): string | null {
+  const m = /^(importjson|replaceall)\s*:/i.exec(message.trim());
+  if (!m) return null;
+  const parts = message
+    .trim()
+    .slice(m[0].length)
+    .split(';')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length <= 1) return null;
+  return parts.map((p) => mapBusinessError(p)).join('; ');
+}
 
 /** Русское сообщение для ошибок localRepo. Неизвестные — как есть. */
 export function mapBusinessError(message: string): string {
+  const composite = splitImportComposite(message);
+  if (composite) return composite;
   if (RU_MAP[message]) return RU_MAP[message];
   const norm = message.trim().toLowerCase().replace(/[.\s]+$/, '');
   if (RU_MAP[norm]) return RU_MAP[norm];
@@ -37,6 +81,24 @@ export function mapBusinessError(message: string): string {
   if (norm.includes('group_name must be at most')) return 'Название группы — не более 10 символов';
   if (norm.includes('amount must be between')) return 'Сумма должна быть от 1 до 100 000 целым числом';
   if (norm.includes('amount must be an integer')) return 'Сумма должна быть целым числом';
+  // P2b: те же префиксы внутри composite-сегментов (`operation x: …`).
+  if (norm.includes('unknown student_id')) return 'Ученик не найден';
+  if (norm.includes('unknown operation')) return 'Операция не найдена';
+  if (norm.includes('unknown reason_id')) return 'Причина не найдена';
+  if (norm.includes('unknown reason:')) return 'Причина не найдена';
+  if (norm.includes('unknown group')) return 'Группа не найдена';
+  if (norm.includes('group already exists')) return 'Такая группа уже есть';
+  if (norm.includes('reason already exists')) return 'Такая причина уже есть';
+  if (norm.includes('preset already exists')) return 'Такой шаблон уже есть';
+  if (norm.includes('duplicate student id')) return 'Дублирующийся id ученика';
+  if (norm.includes('duplicate operation id')) return 'Дублирующаяся операция';
+  if (norm.includes('duplicate idempotency_key')) return 'Дублирующийся ключ операции';
+  if (norm.includes('duplicate reason id')) return 'Дублирующийся id причины';
+  if (norm.includes('duplicate preset id')) return 'Дублирующийся id шаблона';
+  if (norm.includes('duplicate group id')) return 'Дублирующийся id группы';
+  if (norm.includes('comment must be at most')) return 'Комментарий слишком длинный';
+  const andMore = /^and (\d+) more$/.exec(norm);
+  if (andMore) return `и ещё ${andMore[1]}`;
   const hit = Object.entries(RU_MAP).find(([k]) => norm.includes(k));
   return hit ? hit[1] : message;
 }

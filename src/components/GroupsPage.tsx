@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react';
-import { Pencil, Plus, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Pencil, Plus, Printer, RotateCcw, X } from 'lucide-react';
 import { WEEKDAYS, formatGroupSchedule, localRepo } from '../lib/localRepo';
+import { loadLastBulk, saveLastBulk, type LastBulk } from '../lib/lastBulk';
 import { mapBusinessError } from '../lib/ui-validation';
 import { BulkAccrualBar } from './BulkAccrualBar';
+import { ConfirmDialog } from './ConfirmDialog';
 import { Modal } from './Modal';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -15,7 +17,32 @@ interface GroupsPageProps {
   version: number;
   authorName: string;
   onChanged: () => void;
-  onToast: (message: string) => void;
+  onToast: (message: string, opIds?: string[] | null) => void;
+}
+
+function newBulkKey(): string {
+  try {
+    const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+    if (c?.randomUUID) return c.randomUUID();
+  } catch {
+    // best-effort: ниже фолбэк
+  }
+  return `bulk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** «12 мая» из ISO; мусор → '?'. */
+function fmtRepeatDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '?';
+  return new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' }).format(d);
+}
+
+/** «15.01.2026» из ISO для печати; мусор → ''. */
+function fmtPrintDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()}`;
 }
 
 /**
@@ -37,6 +64,12 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
   const [renameWeekday, setRenameWeekday] = useState('');
   const [renameTime, setRenameTime] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  /** F1: какая группа развернула BulkAccrualBar под своей карточкой (selection-Set не трогаем). */
+  const [openedGroup, setOpenedGroup] = useState<string | null>(null);
+  /** F4: confirm повтора прошлого занятия. */
+  const [repeatOpen, setRepeatOpen] = useState(false);
+  /** F6: группа для печати (print-only div + window.print). */
+  const [printGroup, setPrintGroup] = useState<string | null>(null);
   const [moveTarget, setMoveTarget] = useState<{ id: string; fullName: string; from: string } | null>(null);
   const [moveValue, setMoveValue] = useState('');
   const [moveNew, setMoveNew] = useState(false);
@@ -71,6 +104,92 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
   }, [students, selectedGroup, search]);
 
   const ungrouped = useMemo(() => students.filter((s) => !s.group_name), [students]);
+
+  /** F4: слепок прошлого занятия (перечитываем при каждом bump версии). */
+  const lastBulk: LastBulk | null = useMemo(() => {
+    void version;
+    try {
+      return loadLastBulk();
+    } catch {
+      return null;
+    }
+  }, [version]);
+
+  function repeatTargets(): { valid: { id: string }[]; skipped: number } {
+    if (!lastBulk) return { valid: [], skipped: 0 };
+    const valid: { id: string }[] = [];
+    let skipped = 0;
+    for (const id of lastBulk.studentIds) {
+      const s = localRepo.getStudent(id);
+      if (s && s.status === 'active') valid.push({ id });
+      else skipped += 1;
+    }
+    return { valid, skipped };
+  }
+
+  function repeatReasonLabel(): string | null {
+    if (lastBulk?.reason_id == null) return null;
+    const r = localRepo.listReasons().find((x) => x.id === lastBulk.reason_id);
+    return r && r.is_active ? r.label : null;
+  }
+
+  function handleRepeat() {
+    if (!lastBulk) return;
+    const reasonLabel = repeatReasonLabel();
+    if (lastBulk.reason_id != null && reasonLabel === null) {
+      setError('Причина прошлого занятия недоступна (удалена или выключена) — повторите вручную через «Начислить группе»');
+      setRepeatOpen(false);
+      return;
+    }
+    const { valid, skipped } = repeatTargets();
+    if (valid.length === 0) {
+      setError('Повторять некому — все ученики из прошлого занятия в архиве или удалены');
+      setRepeatOpen(false);
+      return;
+    }
+    setError(null);
+    try {
+      const bulkKey = newBulkKey();
+      const ops = localRepo.bulkAccrual(
+        valid.map(({ id }) => ({ student_id: id, amount: lastBulk.amount, reason_id: lastBulk.reason_id, author_name: authorName })),
+        { bulkKey },
+      );
+      try {
+        saveLastBulk({ ...lastBulk, bulkKey, createdAt: new Date().toISOString(), studentIds: valid.map(({ id }) => id), opIds: ops.map((o) => o.id) });
+      } catch {
+        // best-effort: цепочка повторов не критична
+      }
+      setRepeatOpen(false);
+      onChanged();
+      onToast(
+        `Повторено: ${valid.length} × ${lastBulk.amount}${skipped > 0 ? ` (пропущено ${skipped})` : ''}`,
+        ops.map((o) => o.id),
+      );
+    } catch (e) {
+      setError(mapBusinessError(e instanceof Error ? e.message : 'Не удалось повторить'));
+    }
+  }
+
+  /** F6: печать — после рендера print-div зовём window.print, потом прячем. */
+  useEffect(() => {
+    if (!printGroup) return;
+    const t = setTimeout(() => {
+      try {
+        window.print();
+      } catch {
+        // Tauri WebView: деградирует молча
+      }
+    }, 100);
+    const done = () => setPrintGroup(null);
+    window.addEventListener('afterprint', done);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('afterprint', done);
+    };
+  }, [printGroup]);
+
+  const printStudents = printGroup ? students.filter((s) => s.group_name === printGroup) : [];
+  const printSum = printStudents.reduce((s, st) => s + st.balance, 0);
 
   /** Статистика по группам: ученики · должники · Σ балансов. */
   const groupStats = useMemo(() => {
@@ -136,7 +255,22 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
       )}
 
       <Card className="mb-3 p-3">
-        <div className="mb-2 text-[13px] font-bold text-[var(--color-fg)]">Группы ({groups.length})</div>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[13px] font-bold text-[var(--color-fg)]">Группы ({groups.length})</div>
+          {lastBulk && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              title={`Повторить прошлое занятие (${fmtRepeatDate(lastBulk.createdAt)})`}
+              onClick={() => setRepeatOpen(true)}
+              data-testid="group-repeat-last"
+            >
+              <RotateCcw className="size-3.5" aria-hidden="true" />
+              Повторить: {fmtRepeatDate(lastBulk.createdAt)} · {lastBulk.studentIds.length} уч. · +{lastBulk.amount}
+            </Button>
+          )}
+        </div>
         {groups.length === 0 && ungrouped.length === 0 ? (
           <p className="text-[13px] text-[var(--color-muted-fg)]">Групп пока нет — создайте первую кнопкой «+ Группа».</p>
         ) : (
@@ -161,6 +295,8 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
               const st = groupStats.get(g.name) ?? { count: 0, debtors: 0, sum: 0 };
               const schedule = formatGroupSchedule(g);
               const selected = selectedGroup === g.name;
+              const memberIds = students.filter((s) => s.group_name === g.name).map((s) => s.id);
+              const opened = openedGroup === g.name;
               return (
                 <div
                   key={g.name}
@@ -192,7 +328,44 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
                     <Button type="button" variant="ghost" size="icon-xs" title="Удалить группу" onClick={() => setDeleteTarget(g.name)}>
                       <X className="size-3" aria-hidden="true" />
                     </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      title="Печать списка группы"
+                      onClick={() => setPrintGroup(g.name)}
+                      data-testid={`group-print-${g.name}`}
+                    >
+                      <Printer className="size-3" aria-hidden="true" />
+                    </Button>
                   </div>
+                  <div className="mt-1.5">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={memberIds.length === 0}
+                      title={memberIds.length === 0 ? 'В группе нет учеников' : `Начислить всем ученикам группы «${g.name}» (${memberIds.length})`}
+                      aria-expanded={opened}
+                      onClick={() => setOpenedGroup(opened ? null : g.name)}
+                      data-testid={`group-accrue-${g.name}`}
+                    >
+                      <span className="hidden sm:inline">Начислить группе</span>
+                      <span className="sm:hidden">Начислить</span>
+                    </Button>
+                  </div>
+                  {opened && memberIds.length > 0 && (
+                    <div className="mt-1.5">
+                      <BulkAccrualBar
+                        selectedIds={memberIds}
+                        studentName={nameOf}
+                        authorName={authorName}
+                        onDone={(m, opIds) => { onToast(m, opIds); }}
+                        onError={(m) => setError(m)}
+                        onApplied={onChanged}
+                      />
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -272,7 +445,7 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
           selectedIds={[...selectedIds]}
           studentName={nameOf}
           authorName={authorName}
-          onDone={(m) => { setSelectedIds(new Set()); onToast(m); }}
+          onDone={(m, opIds) => { setSelectedIds(new Set()); onToast(m, opIds); }}
           onError={(m) => setError(m)}
           onApplied={onChanged}
         />
@@ -352,6 +525,7 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
                 }, `Группа «${from}» → «${to}»`);
                 setRenameTarget(null);
                 if (selectedGroup === from) setSelectedGroup(to);
+                if (openedGroup === from) setOpenedGroup(to || from);
               }}
             >
               Сохранить
@@ -373,6 +547,7 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
                 run(() => localRepo.deleteGroup(name), `Группа «${name}» удалена`);
                 setDeleteTarget(null);
                 if (selectedGroup === name) setSelectedGroup('');
+                if (openedGroup === name) setOpenedGroup(null);
               }}
             >
               Удалить
@@ -455,6 +630,64 @@ export function GroupsPage({ version, authorName, onChanged, onToast }: GroupsPa
             </Button>
           </div>
         </Modal>
+      )}
+
+      {repeatOpen && lastBulk && (() => {
+        const { valid, skipped } = repeatTargets();
+        const names = valid.slice(0, 6).map(({ id }) => nameOf(id));
+        const reasonLabel = repeatReasonLabel();
+        return (
+          <ConfirmDialog
+            title="Повторить прошлое занятие?"
+            confirmLabel="Повторить"
+            onConfirm={handleRepeat}
+            onCancel={() => setRepeatOpen(false)}
+            body={
+              <div className="space-y-1.5">
+                <p className="m-0">
+                  {fmtRepeatDate(lastBulk.createdAt)} · {reasonLabel ?? 'причина недоступна'} · +{lastBulk.amount} каждому
+                </p>
+                <ul className="m-0 max-h-36 list-none space-y-0.5 overflow-y-auto p-0 text-[13px] text-[var(--color-muted-fg)]">
+                  {names.map((n, i) => (
+                    <li key={i}>{n}</li>
+                  ))}
+                </ul>
+                {valid.length > 6 && <p className="m-0 text-xs text-[var(--color-muted-fg)]">…и ещё {valid.length - 6}</p>}
+                {skipped > 0 && <p className="m-0 text-xs text-[var(--color-danger-text)]">Пропущено (архив/нет в базе): {skipped}</p>}
+                {lastBulk.reason_id != null && reasonLabel === null && (
+                  <p className="m-0 text-xs text-[var(--color-danger-text)]">Причина удалена или выключена — повтор будет отклонён.</p>
+                )}
+              </div>
+            }
+          />
+        );
+      })()}
+
+      {printGroup && (
+        <div className="print-only" aria-hidden="true">
+          <h1>Группа «{printGroup}»</h1>
+          <p>
+            {fmtPrintDate(new Date().toISOString())} · Учеников: {printStudents.length} · Σ баланса: {printSum}
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>№</th>
+                <th>ФИО</th>
+                <th>Баланс</th>
+              </tr>
+            </thead>
+            <tbody>
+              {printStudents.map((s, i) => (
+                <tr key={s.id}>
+                  <td>{i + 1}</td>
+                  <td>{s.full_name}</td>
+                  <td>{s.balance}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </div>
   );

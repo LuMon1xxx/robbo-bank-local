@@ -1,15 +1,16 @@
-# План пакетов
+# План пакетов v0.1.8
 
 | Пакет | Что | Файлы | Критерий приёмки |
 |---|---|---|---|
-| P1 | Причины в localRepo: createReason/updateReason/setReasonActive/deleteReason(guard: операции+пресеты), id=max+1, персистентность как у остального state; unit-тесты (CRUD, guard, все-деактивированы, id после удаления) | src/lib/localRepo.ts, src/lib/reasons.*.test.ts (новый или в presets.test) | тесты зелёные; сиды нетронуты; пустой список → откат на сиды как раньше |
-| P2 | Единый OperationDialog (табы, чипсы, причины-кнопки, сумма, раскрывашка комментария, валидация из полного); удалить QuickOperationDialog; App/StudentsPage/StudentCard → onOperate | OperationDialog.tsx (rewrite), delete Quick*, App.tsx, StudentsPage.tsx, StudentCard.tsx | быстрый сценарий = 2 клика; пресеты/комментарий/списания работают; tsc чисто |
-| P3 | Ученики: Avatar-компонент, кнопка «Начислить», сортировка, полоса итогов, hover, красный баланс | ui/avatar.tsx (нов.), StudentsPage.tsx | должники сверху выбираются; итоги сходятся с фильтром; архивные без кнопки |
-| P4 | Группы: карточки + «Без группы»-фильтр, убрать верхний селект, подтверждение «Убрать», убрать ↻ из BulkBar, hover | GroupsPage.tsx, BulkAccrualBar.tsx | состав/перенос/bulk как раньше; тестid обновлены, тесты зелёные |
-| P5 | Раздел Причины: ReasonsPage + пункт меню; CRUD UI; скрытие чипсов с неактивной причиной в диалоге | ReasonsPage.tsx, App.tsx, OperationDialog.tsx (фильтр чипсов) | выкл причина пропадает из диалога; история старых операций цела |
-| P6 | Импорт-шаблон .xlsx; autofocus модалок; Enter где нет | ImportStudentsDialog.tsx, Modal.tsx (autofocus opt), мелкие | шаблон скачивается (клик пользователя); фокус в первом поле |
-| P7 | Сборка exe, замена RobboBank.exe, финальный прогон | — | exe запускается, вкладки живые |
+| P1 | Данные-ядро: freshness-merge + карантин + геттер-флашер + lastFlushError; validateSnapshot (reject/repair); kind-guard; rowNum | localRepo.ts, sqliteSync.ts, tauriBootstrap.ts, importStudents.ts, тесты | старые 150 зелёные; новые тесты merge/validate/kind/rowNum зелёные |
+| P2 | Bulk-данные: bulk_key + ALTER-миграция + идемпотентный повтор; bulkReverse skip-report; lastBulk.ts; autoBackup 3-try + supported-by-import; CSV-формулы; лимит комментария в repo | localRepo.ts, schema.sql, sqliteSync.ts, lastBulk.ts (нов), autoBackup.ts, reports.ts, тесты | миграционный тест на старой базе; тесты bulk-undo/lastBulk/backup зелёные |
+| P3 | UI-подтверждения и группа: ConfirmDialog (общий); RestoreConfirm (2 места) + 'Восстановить…'; confirm'ы удаления шаблона/причины с именами пресетов; F1 кнопка + prefill; причины без useMemo[] + fallback; pre-check массовых переносов/архива | ConfirmDialog.tsx (нов), BackupButtons.tsx, ReportsPage.tsx, OperationPresetsCard.tsx, ReasonsPage.tsx, GroupsPage.tsx, BulkAccrualBar.tsx, StudentsPage.tsx | window.confirm исчез (grep); тексты RU; selection не сбрасывается (тест/руками) |
+| P4 | Фичи UI: F2 секция дублей в import-Modal; F3 bulk-undo тост (Toast opIds + lastBulk.save); F4 кнопка+модалка повтора; F5 CommandMenu; F6 print-div + @media print | ImportStudentsDialog.tsx, importStudents.ts (preview), Toast.tsx, App.tsx, GroupsPage.tsx, CommandMenu.tsx (нов), index.css | сценарии кликаются; кап 50; Esc/Ctrl+K; print помечен непроверенным |
+| P5 | Версия 0.1.8: 3 места + CHANGELOG + тесты версии + START-HERE цифры | tauri.conf.json, Cargo.toml (+lock), updater.ts, updater.test.ts, START-HERE.md | grep 0.1.7 в коде кроме истории; тесты зелёные |
+| P6 | Приёмка: полный прогон, tsc, build, red-team, regression gate | — | S11-отчёт |
 
-Зависимости: P1 → P5; P2 → P3 (строка зовёт диалог); остальное независимо.
-Порядок: P1, P2, P3, P4, P5, P6, P7. Тесты после каждого пакета (существующие +
-новые), tsc после каждого.
+Зависимости: P1 → P2 (bulk_key поверх merge/validate); P1+P2 → P3+P4 (UI поверх API);
+P5 после всех (CHANGELOG описывает итог). Порядок: P1, P2, P3, P4, P5, P6.
+Тесты + tsc после каждого пакета. User-gate не нужен (всё обратимо в git,
+платных/стековых решений нет). Регресс-контроль: guard удалений, сторно-в-минус,
+чекбоксы, 150 старых тестов.
