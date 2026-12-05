@@ -1,37 +1,66 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Toaster, toast as sonnerToast } from 'sonner';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Toaster, toast } from 'sonner';
 import {
-  Users,
-  Layers,
-  Tag,
   BarChart3,
-  History,
-  Settings,
+  Download,
+  Layers,
   PanelLeftClose,
   PanelLeftOpen,
+  Search,
+  Settings,
+  ShoppingBag,
+  Tag,
+  Users,
 } from 'lucide-react';
-import { localRepo, STORAGE_KEY, getLoadRepairNote, type Student } from './lib/localRepo';
-import { getBootRepairNote } from './lib/tauriBootstrap';
-import { clearFlushError, getLastFlushError } from './lib/sqliteSync';
-import { mapBusinessError } from './lib/ui-validation';
-import { cn } from './lib/utils';
-import { ToastHost, type ToastData } from './components/Toast';
+import { MSK_OFFSET_MS } from './domain/reports';
+import { showBackupExportToast } from './domain/toast';
+import { cn } from './domain/utils';
+import { mapBusinessError } from './domain/validation';
+import { useAppActions, useAppState } from './store/appStore';
+import { useThemeState } from './store/themeStore';
+import type { Student } from './types';
 import { CommandMenu } from './components/CommandMenu';
-import { StudentsPage } from './components/StudentsPage';
-import { GroupsPage } from './components/GroupsPage';
-import { ReportsPage } from './components/ReportsPage';
-import { BackupButtons } from './components/BackupButtons';
-import { StudentCard } from './components/StudentCard';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { ImportStudentsDialog } from './components/ImportStudentsDialog';
 import { OperationDialog } from './components/OperationDialog';
+import { PrizeShopDrawer } from './components/PrizeShopDrawer';
+import { StudentDrawer } from './components/StudentDrawer';
 import { ArchiveDialog, StudentFormDialog } from './components/StudentFormDialog';
-import { SettingsPage } from './components/SettingsPage';
-import { VersionsPage } from './components/VersionsPage';
-import { ReasonsPage } from './components/ReasonsPage';
-import ThemeToggle from './components/ThemeToggle';
+import { ThemeToggle } from './components/ThemeToggle';
+import { Button } from './components/ui/button';
+import { GroupsPage } from './pages/GroupsPage';
+import { ReasonsPage } from './pages/ReasonsPage';
+import { ReportsPage } from './pages/ReportsPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { StudentsPage } from './pages/StudentsPage';
 
-/** Учитель один (решение: второго убираем, выбор не нужен). */
 const TEACHER_NAME = 'Учитель';
 const SIDEBAR_KEY = 'robbo.sidebar.collapsed';
+const AUTO_COLLAPSE_WIDTH = 1240;
+
+const WEEKDAY_SHORT_RU = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'] as const;
+const MONTH_SHORT_RU = [
+  'янв',
+  'фев',
+  'мар',
+  'апр',
+  'мая',
+  'июн',
+  'июл',
+  'авг',
+  'сен',
+  'окт',
+  'ноя',
+  'дек',
+] as const;
+
+function formatTodayPillMSK(now: Date = new Date()): string {
+  const wall = new Date(now.getTime() + MSK_OFFSET_MS);
+  const wd = WEEKDAY_SHORT_RU[wall.getUTCDay()];
+  const day = wall.getUTCDate();
+  const mon = MONTH_SHORT_RU[wall.getUTCMonth()];
+  return `${wd}, ${day} ${mon}`;
+}
 
 function initialCollapsed(): boolean {
   try {
@@ -41,54 +70,111 @@ function initialCollapsed(): boolean {
   } catch {
     // ignore
   }
-  return typeof window !== 'undefined' ? window.innerWidth < 1024 : false;
+  return typeof window !== 'undefined' ? window.innerWidth < AUTO_COLLAPSE_WIDTH : false;
 }
 
-function initialsOf(name: string): string {
-  return name
-    .split(' ')
-    .filter(Boolean)
-    .map((p) => p[0])
-    .slice(0, 2)
-    .join('')
-    .toUpperCase();
+function useResolvedTheme(): 'light' | 'dark' {
+  const { mode } = useThemeState();
+  const [systemDark, setSystemDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => setSystemDark(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  if (mode === 'dark') return 'dark';
+  if (mode === 'light') return 'light';
+  return systemDark ? 'dark' : 'light';
 }
 
-type Tab = 'students' | 'groups' | 'reasons' | 'reports' | 'versions' | 'settings';
+type Tab = 'groups' | 'students' | 'reasons' | 'reports' | 'settings';
 
-const NAV: { id: Tab; label: string; icon: typeof Users }[] = [
-  { id: 'students', label: 'Ученики', icon: Users },
+const NAV: { id: Tab; label: string; icon: typeof Layers }[] = [
   { id: 'groups', label: 'Группы', icon: Layers },
+  { id: 'students', label: 'Ученики', icon: Users },
   { id: 'reasons', label: 'Причины', icon: Tag },
   { id: 'reports', label: 'Отчёты', icon: BarChart3 },
-  { id: 'versions', label: 'Версии', icon: History },
   { id: 'settings', label: 'Настройки', icon: Settings },
 ];
 
 const TITLES: Record<Tab, string> = {
-  students: 'Ученики',
   groups: 'Группы',
+  students: 'Ученики',
   reasons: 'Причины операций',
   reports: 'Отчёты',
-  versions: 'Версии и обновления',
   settings: 'Настройки',
 };
 
-export default function App() {
-  const teacher = TEACHER_NAME;
-  const [tab, setTab] = useState<Tab>('students');
-  const [collapsed, setCollapsed] = useState(initialCollapsed);
-  const [version, setVersion] = useState(0);
-  const [toast, setToast] = useState<ToastData | null>(null);
+function AppShell() {
+  const { hydrated, loading, dbStatus, lastError, repairNotes, selectedGroup } = useAppState();
+  const actions = useAppActions();
+  const resolvedTheme = useResolvedTheme();
 
-  const [cardId, setCardId] = useState<string | null>(null);
-  const [operateStudent, setOperateStudent] = useState<Student | null>(null);
+  const [tab, setTab] = useState<Tab>('groups');
+  const [collapsed, setCollapsed] = useState(initialCollapsed);
+
+  const [drawerStudentId, setDrawerStudentId] = useState<string | null>(null);
+  const [shopOpen, setShopOpen] = useState(false);
+  const [operateReq, setOperateReq] = useState<{
+    student: Student;
+    initialOpType?: 'accrual' | 'write_off';
+  } | null>(null);
   const [commandOpen, setCommandOpen] = useState(false);
-  const [formStudent, setFormStudent] = useState<Student | null | undefined>(undefined);
-  const [archiveReq, setArchiveReq] = useState<{ student: Student; mode: 'archive' | 'restore' } | null>(null);
+  const [formReq, setFormReq] = useState<{
+    student: Student | null;
+    defaultGroup?: string;
+  } | null>(null);
+  const [archiveReq, setArchiveReq] = useState<{
+    student: Student;
+    mode: 'archive' | 'restore';
+  } | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [exportingJson, setExportingJson] = useState(false);
 
   const navRef = useRef<HTMLElement>(null);
   const [barTop, setBarTop] = useState<number | null>(null);
+
+  function openStudentDrawer(studentId: string) {
+    setShopOpen(false);
+    setDrawerStudentId(studentId);
+  }
+
+  function openPrizeShop() {
+    setDrawerStudentId(null);
+    setShopOpen(true);
+  }
+
+  function togglePrizeShop() {
+    if (shopOpen) {
+      setShopOpen(false);
+    } else {
+      setDrawerStudentId(null);
+      setShopOpen(true);
+    }
+  }
+
+  useEffect(() => {
+    if (!hydrated && !loading) {
+      void actions.hydrate().catch(() => {});
+    }
+  }, [hydrated, loading, actions]);
+
+  useEffect(() => {
+    if (!hydrated || repairNotes.length === 0) return;
+    const notes = actions.consumeRepairNotes();
+    if (notes.length > 0) {
+      const head = notes.slice(0, 3).join('; ');
+      const tail = notes.length > 3 ? ` и ещё ${notes.length - 3}` : '';
+      toast.warning(`При загрузке исправлены балансы: ${head}${tail}`);
+    }
+  }, [hydrated, repairNotes, actions]);
 
   useLayoutEffect(() => {
     const nav = navRef.current;
@@ -101,7 +187,62 @@ export default function App() {
     setBarTop(active.offsetTop + (active.offsetHeight - 20) / 2);
   }, [tab, collapsed]);
 
-  const refresh = useCallback(() => setVersion((v) => v + 1), []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (e.code === 'KeyK') {
+        e.preventDefault();
+        setCommandOpen((v) => !v);
+      } else if (e.code === 'KeyM') {
+        e.preventDefault();
+        if (shopOpen) {
+          setShopOpen(false);
+        } else {
+          setDrawerStudentId(null);
+          setShopOpen(true);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [shopOpen]);
+
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    void (async () => {
+      try {
+        const { startAutoUpdater, relaunchApp } = await import('./domain/updater');
+        stop = startAutoUpdater({
+          onDownloaded: (ver) => {
+            toast.success(`Скачалась новая версия ${ver}`, {
+              description: 'Данные сохранятся. Перезапустить приложение?',
+              duration: 60_000,
+              action: {
+                label: 'Перезапустить',
+                onClick: () =>
+                  void relaunchApp().catch(() =>
+                    toast.error('Не удалось перезапустить — закройте и откройте вручную'),
+                  ),
+              },
+            });
+          },
+          onAvailable: (ver) => {
+            toast.info(`Вышла новая версия ${ver}`, {
+              description: 'Автоскачивание выключено — откройте «Настройки», чтобы поставить вручную.',
+              duration: 60_000,
+              action: {
+                label: 'Настройки',
+                onClick: () => setTab('settings'),
+              },
+            });
+          },
+        });
+      } catch {
+        // silent updater check
+      }
+    })();
+    return () => stop?.();
+  }, []);
 
   function toggleCollapsed() {
     setCollapsed((v) => {
@@ -115,160 +256,78 @@ export default function App() {
     });
   }
 
-  const showToast = useCallback((message: string, opId: string | null, opIds?: string[] | null) => {
-    setToast({ id: Date.now(), message, opId, opIds: opIds ?? null });
-  }, []);
-
-  const closeToast = useCallback(() => setToast(null), []);
-
-  // P2b+M1: при загрузке балансы могли молча починиться (дрейф) —
-  // показываем кратко: первые 3 заметки + «и ещё N» (оба источника: loadState и boot).
-  useEffect(() => {
-    const notes = [...(getLoadRepairNote() ?? []), ...(getBootRepairNote() ?? [])];
-    if (notes.length > 0) {
-      const head = notes.slice(0, 3).join('; ');
-      const tail = notes.length > 3 ? ` и ещё ${notes.length - 3}` : '';
-      sonnerToast.warning(`При загрузке исправлены балансы: ${head}${tail}`);
-    }
-  }, []);
-
-  // Два окна: чужая запись в STORAGE_KEY видна через событие storage.
-  // Без авто-перезагрузки, чтобы не убить ввод, — только предупреждение.
-  useEffect(() => {
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === STORAGE_KEY) {
-        sonnerToast.warning(
-          'Данные изменены в другом окне — обновите страницу (F5), иначе ваши правки их затрут',
-        );
-      }
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, []);
-
-  // Ошибки SQLite-флаша видны только в консоли — проверяем синглтон
-  // не чаще раза в минуту (clear = троттлинг) и показываем тост.
-  useEffect(() => {
-    const id = setInterval(() => {
-      const e = getLastFlushError();
-      if (!e) return;
-      clearFlushError();
-      sonnerToast.error(`Не удалось записать данные в файл: ${e.message}`);
-    }, 60000);
-    return () => clearInterval(id);
-  }, []);
-
-  // F5: глобальный поиск ученика Ctrl+K / Cmd+K поверх всего (e.code — не зависит от раскладки).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyK') {
-        e.preventDefault();
-        setCommandOpen(true);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
-
-  // Автопроверка обновлений: при запуске + раз в полдня (см. updater.ts).
-  // Автоскачивание ВКЛ (по умолчанию): новая версия качается сама,
-  // остаётся только нажать «Перезапустить» в уведомлении.
-  // Автоскачивание ВЫКЛ (тумблер во вкладке «Версии»): только сообщаем
-  // о новой версии, ничего не качаем — ставит учитель вручную.
-  // Настройка перечитывается каждый тик — тумблер работает без перезапуска.
-  useEffect(() => {
-    let stop: (() => void) | undefined;
-    void (async () => {
-      try {
-        const { startAutoUpdater, relaunchApp } = await import('./lib/updater');
-        stop = startAutoUpdater({
-          onDownloaded: (version) => {
-            sonnerToast.success(`Скачалась новая версия ${version}`, {
-              description: 'Данные сохранятся. Перезапустить приложение?',
-              duration: 60_000,
-              action: {
-                label: 'Перезапустить',
-                onClick: () =>
-                  void relaunchApp().catch(() =>
-                    showToast('Не удалось перезапустить — закройте и откройте вручную', null),
-                  ),
-              },
-            });
-          },
-          onAvailable: (version) => {
-            sonnerToast.info(`Вышла новая версия ${version}`, {
-              description: 'Автоскачивание выключено — открой вкладку «Версии», чтобы поставить вручную.',
-              duration: 60_000,
-              action: {
-                label: 'Открыть Версии',
-                onClick: () => setTab('versions'),
-              },
-            });
-          },
-        });
-      } catch {
-        // тихая проверка не должна мешать запуску
-      }
-    })();
-    return () => stop?.();
-  }, [showToast]);
-
-  function handleUndo(opId: string) {
+  async function handleQuickBackupExport() {
+    if (exportingJson) return;
+    setExportingJson(true);
     try {
-      localRepo.reverseOperation(opId, teacher);
-      refresh();
-      setToast({ id: Date.now(), message: 'Операция отменена', opId: null });
+      const json = await actions.exportBackupJson();
+      const fileName = `robbo-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showBackupExportToast(fileName);
     } catch (e) {
-      setToast({ id: Date.now(), message: mapBusinessError(e instanceof Error ? e.message : 'Не удалось отменить'), opId: null });
+      toast.error(mapBusinessError(e));
+    } finally {
+      setExportingJson(false);
     }
   }
 
-  function handleUndoBulk(opIds: string[]) {
-    try {
-      const { reversed, skipped } = localRepo.bulkReverse(opIds, teacher);
-      refresh();
-      const skipNote =
-        skipped.length > 0
-          ? ` (пропущено ${skipped.length}: ${skipped.slice(0, 3).map((s) => s.reason).join('; ')}${skipped.length > 3 ? ` и ещё ${skipped.length - 3}` : ''})`
-          : '';
-      // L3-фикс: гасим тост сразу — повторный клик «Отменить» дал бы «отменено: 0».
-      closeToast();
-      setToast({ id: Date.now(), message: `Массовое начисление отменено: ${reversed.length}${skipNote}`, opId: null });
-    } catch (e) {
-      setToast({ id: Date.now(), message: mapBusinessError(e instanceof Error ? e.message : 'Не удалось отменить'), opId: null });
-    }
-  }
+  const dbLabel =
+    dbStatus === 'saving'
+      ? 'Сохранение…'
+      : dbStatus === 'error'
+        ? 'Ошибка БД'
+        : 'База готова';
+
+  const activeGroupName =
+    selectedGroup && selectedGroup !== '__ALL__' ? selectedGroup : undefined;
+
+  const isViewportDocked = tab === 'groups' || tab === 'students';
+  const todayPill = formatTodayPillMSK();
 
   return (
-    <div className="density-compact flex min-h-screen bg-[var(--color-bg)] text-[var(--color-fg)]">
-      {/* Sidebar слева */}
+    <div className="app-print-root flex h-screen overflow-hidden bg-[var(--color-bg)] text-[var(--color-fg)] print:h-auto print:overflow-visible">
       <aside
         className={cn(
-          'flex h-screen shrink-0 sticky top-0 flex-col border-r border-[var(--color-border-color)] bg-[var(--color-card-bg)] transition-[width] duration-200 ease-[var(--ease-smooth)]',
-          collapsed ? 'w-[72px]' : 'w-[260px]',
+          'flex h-full shrink-0 flex-col border-r border-[var(--color-border-color)] bg-[var(--color-card-bg)] transition-[width] duration-200 ease-[var(--ease-smooth)] print:hidden',
+          collapsed ? 'w-[64px]' : 'w-[200px]',
         )}
       >
-        <div className={cn('flex items-center gap-2.5 px-3 py-4', collapsed && 'justify-center px-0')}>
-          <img
-            src="logo-source.png"
-            alt="Мир Робот"
-            className="size-8 shrink-0 rounded-lg object-cover ring-1 ring-[var(--color-border-color)]"
-          />
+        <div
+          className={cn(
+            'flex h-[52px] shrink-0 items-center gap-2.5 border-b border-[var(--color-border-color)]/70 px-3',
+            collapsed && 'justify-center px-0',
+          )}
+        >
+          <span className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full ring-1 ring-[var(--color-border-strong)]">
+            <img
+              src="logo-source.png"
+              alt="Мир Робот"
+              className="size-8 scale-[1.04] rounded-full object-cover"
+            />
+          </span>
           {!collapsed && (
-            <div className="min-w-0">
-              <div className="truncate text-sm font-semibold text-[var(--color-fg)]">Мир Робот</div>
-              <div className="text-[10px] tracking-wide text-[var(--color-muted-fg)] uppercase">
-                RobboCoins
+            <div className="min-w-0 leading-tight">
+              <div className="font-display truncate text-[14px] font-bold text-[var(--color-fg)]">
+                РоббоБанк
               </div>
+              <div className="truncate text-[11px] text-[var(--color-muted-fg)]">Мир Робот</div>
             </div>
           )}
         </div>
 
-        <nav ref={navRef} className="relative flex flex-1 flex-col gap-1 overflow-y-auto px-2 py-2">
+        <nav ref={navRef} className="relative flex flex-1 flex-col gap-1 overflow-y-auto px-2 py-2.5">
           <span
             aria-hidden="true"
             data-testid="nav-indicator"
-            className="pointer-events-none absolute left-0 w-1 rounded-r-full bg-[var(--color-primary-600)] transition-[top,opacity] duration-200 ease-[var(--ease-smooth)] dark:bg-[var(--color-primary-300)]"
+            className="pointer-events-none absolute left-0 w-1 rounded-r-full bg-[var(--color-primary)] transition-[top,opacity] duration-200 ease-[var(--ease-smooth)] dark:bg-[var(--color-primary-accent)]"
             style={{ top: barTop ?? 0, opacity: barTop === null ? 0 : 1, height: 20 }}
           />
           {NAV.map((item) => {
@@ -279,16 +338,18 @@ export default function App() {
                 type="button"
                 onClick={() => setTab(item.id)}
                 data-active={isActive ? 'true' : undefined}
+                data-testid={`nav-${item.id}`}
                 title={collapsed ? item.label : undefined}
+                aria-label={collapsed ? item.label : undefined}
                 className={cn(
-                  'nav-item relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-300)]',
+                  'nav-item relative flex h-9 cursor-pointer items-center gap-2.5 rounded-[var(--radius-s)] px-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-300)]',
                   collapsed && 'justify-center px-0',
                   isActive
-                    ? 'bg-[var(--color-primary-100)] text-[var(--color-primary-600)] dark:bg-[var(--color-primary-800)]/30 dark:text-[var(--color-primary-300)]'
+                    ? 'bg-[var(--color-primary-100)] font-semibold text-[var(--color-primary-accent)]'
                     : 'text-[var(--color-muted-fg)]',
                 )}
               >
-                <item.icon className="size-4 shrink-0" />
+                <item.icon className="size-4 shrink-0" aria-hidden="true" />
                 {!collapsed && <span className="truncate">{item.label}</span>}
               </button>
             );
@@ -296,125 +357,251 @@ export default function App() {
         </nav>
 
         <div className="border-t border-[var(--color-border-color)] p-2">
-          <div
-            data-testid="sidebar-user"
-            className={cn('mb-1 flex items-center gap-2.5 rounded-md px-1.5 py-1.5', collapsed && 'justify-center px-0')}
-            title={collapsed ? teacher : undefined}
-          >
-            <div
-              className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--color-primary-100)] text-xs font-semibold text-[var(--color-primary-700)] dark:text-[var(--color-primary-300)]"
-              aria-hidden="true"
-            >
-              {initialsOf(teacher)}
-            </div>
-            {!collapsed && (
-              <div className="min-w-0">
-                <div className="truncate text-[13px] font-medium text-[var(--color-fg)]">{teacher}</div>
-                <div className="text-[10px] tracking-wide text-[var(--color-muted-fg)] uppercase">Учитель</div>
-              </div>
-            )}
-          </div>
-
           <button
             type="button"
             onClick={toggleCollapsed}
             aria-label={collapsed ? 'Развернуть меню' : 'Свернуть меню'}
+            title={collapsed ? 'Развернуть меню' : 'Свернуть меню'}
             className={cn(
-              'nav-item flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-[var(--color-muted-fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-300)]',
+              'nav-item flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-s)] px-2.5 text-sm text-[var(--color-muted-fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary-300)]',
               collapsed && 'justify-center px-0',
             )}
           >
-            {collapsed ? <PanelLeftOpen className="size-4 shrink-0" /> : <PanelLeftClose className="size-4 shrink-0" />}
-            {!collapsed && <span>Свернуть</span>}
+            {collapsed ? (
+              <PanelLeftOpen className="size-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <PanelLeftClose className="size-4 shrink-0" aria-hidden="true" />
+            )}
+            {!collapsed && <span className="truncate">Свернуть</span>}
           </button>
         </div>
       </aside>
 
-      {/* Правая колонка: топбар + контент */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--color-border-color)] bg-[var(--color-card-bg)] px-4">
-          <div className="text-sm font-semibold text-[var(--color-fg)]">{TITLES[tab]}</div>
-          <div className="flex items-center gap-2">
-            <BackupButtons compact onChanged={refresh} onToast={(m) => showToast(m, null)} onError={(m) => showToast(m, null)} />
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden print:h-auto print:overflow-visible">
+        <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--color-border-color)] bg-[var(--color-card-bg)] px-4 print:hidden">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <h1 className="font-display truncate text-[16px] font-bold tracking-tight text-[var(--color-fg)]">
+              {TITLES[tab]}
+            </h1>
+            <span
+              data-testid="topbar-date"
+              className="hidden shrink-0 items-center rounded-full border border-[var(--color-border-color)] bg-[var(--color-muted)]/60 px-2.5 py-0.5 text-xs font-medium text-[var(--color-muted-fg)] min-[1040px]:inline-flex"
+            >
+              {todayPill}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setCommandOpen(true)}
+              data-testid="topbar-search"
+              title="Найти ученика или группу (Ctrl+K)"
+              className="w-auto min-w-[148px] justify-between gap-2 border-[var(--color-border-color)] bg-[var(--color-bg)]/60 px-2.5 text-[var(--color-muted-fg)] hover:text-[var(--color-fg)] min-[1040px]:w-56"
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <Search className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate min-[1040px]:hidden">Поиск</span>
+                <span className="hidden truncate min-[1040px]:inline">Найти ученика…</span>
+              </span>
+              <kbd className="shrink-0 rounded border border-[var(--color-border-color)] bg-[var(--color-card-bg)] px-1 py-0.5 text-[10px] leading-none font-medium text-[var(--color-muted-fg)]">
+                Ctrl+K
+              </kbd>
+            </Button>
+
+            <Button
+              type="button"
+              variant={shopOpen ? 'debit' : 'outline'}
+              size="sm"
+              onClick={togglePrizeShop}
+              title="Магазин призов / Касса (Ctrl+M)"
+              data-testid="topbar-shop"
+              className={cn(
+                'gap-1.5 px-2.5',
+                !shopOpen &&
+                  'border-[var(--color-gold-border)] bg-[var(--color-gold-surface)]/70 text-[var(--color-gold-text)] hover:bg-[var(--color-gold-surface)]',
+              )}
+            >
+              <ShoppingBag className="size-3.5" aria-hidden="true" />
+              <span>Касса</span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={exportingJson}
+              onClick={() => void handleQuickBackupExport()}
+              title="Сохранить резервную копию базы в JSON"
+              data-testid="topbar-backup-json"
+              className="gap-1.5 px-2.5"
+            >
+              <Download className="size-3.5" aria-hidden="true" />
+              <span>Бэкап</span>
+            </Button>
+
+            <span
+              data-testid="db-status"
+              title={lastError ?? dbLabel}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[var(--color-border-color)] bg-[var(--color-bg)]/50 px-2 text-xs text-[var(--color-muted-fg)] min-[1040px]:px-2.5"
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'size-2 shrink-0 rounded-full',
+                  dbStatus === 'error'
+                    ? 'bg-[var(--color-debit)]'
+                    : dbStatus === 'saving'
+                      ? 'bg-[var(--color-warning-fill)]'
+                      : 'bg-[var(--color-accrual)]',
+                )}
+              />
+              <span className="hidden whitespace-nowrap min-[1040px]:inline">{dbLabel}</span>
+            </span>
+
             <ThemeToggle />
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-5xl flex-1 p-4">
-          <div key={tab} className="animate-page-in">
-            {tab === 'students' && (
-              <StudentsPage
-                version={version}
-                authorName={teacher}
-                onOpenCard={(st) => setCardId(st.id)}
-                onOperate={setOperateStudent}
-                onEdit={(st) => setFormStudent(st)}
-                onArchive={(student, mode) => setArchiveReq({ student, mode })}
-                onCreate={() => setFormStudent(null)}
-                onChanged={refresh}
-                onToast={(m, opIds) => showToast(m, null, opIds)}
-              />
-            )}
-            {tab === 'groups' && (
-              <GroupsPage version={version} authorName={teacher} onChanged={refresh} onToast={(m, opIds) => showToast(m, null, opIds)} />
-            )}
-            {tab === 'reasons' && <ReasonsPage onToast={(m) => showToast(m, null)} />}
-            {tab === 'reports' && (
-              <ReportsPage version={version} onChanged={refresh} onToast={(m) => showToast(m, null)} />
-            )}
-            {tab === 'versions' && <VersionsPage onToast={(m) => showToast(m, null)} />}
-            {tab === 'settings' && <SettingsPage onToast={(m) => showToast(m, null)} />}
-          </div>
+        <main className="@container/main flex min-h-0 flex-1 flex-col overflow-hidden print:h-auto print:overflow-visible">
+          {!hydrated && loading ? (
+            <div className="flex flex-1 items-center justify-center p-6 text-sm text-[var(--color-muted-fg)]">
+              Загрузка данных…
+            </div>
+          ) : !hydrated && dbStatus === 'error' ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <div className="w-full max-w-md rounded-[var(--radius-l)] border border-[var(--color-debit-border)] bg-[var(--color-card-bg)] p-5 text-center shadow-[var(--shadow-rest)]">
+                <p className="text-sm font-semibold text-[var(--color-debit-text)]">
+                  Не удалось загрузить базу данных
+                </p>
+                {lastError && (
+                  <p className="mt-1 text-xs text-[var(--color-muted-fg)]">{lastError}</p>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  className="mt-3"
+                  onClick={() => void actions.hydrate().catch(() => {})}
+                >
+                  Повторить
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div
+              key={tab}
+              className={cn(
+                'animate-page-in flex min-h-0 flex-1 flex-col print:h-auto print:overflow-visible',
+                isViewportDocked ? 'overflow-hidden' : 'overflow-y-auto',
+              )}
+            >
+              {tab === 'groups' && (
+                <GroupsPage
+                  onOpenCard={(st) => openStudentDrawer(st.id)}
+                  onOperate={(student, initialOpType) => setOperateReq({ student, initialOpType })}
+                  onCreateStudent={(defaultGroup) => setFormReq({ student: null, defaultGroup })}
+                  authorName={TEACHER_NAME}
+                />
+              )}
+              {tab === 'students' && (
+                <StudentsPage
+                  onOpenCard={(st) => openStudentDrawer(st.id)}
+                  onOperate={(student, initialOpType) => setOperateReq({ student, initialOpType })}
+                  onEdit={(st) => setFormReq({ student: st })}
+                  onArchive={(student, mode) => setArchiveReq({ student, mode })}
+                  onCreate={() => setFormReq({ student: null })}
+                  onImport={() => setImportOpen(true)}
+                />
+              )}
+              {tab === 'reasons' && <ReasonsPage />}
+              {tab === 'reports' && (
+                <ReportsPage
+                  onOpenCard={(st) => openStudentDrawer(st.id)}
+                  authorName={TEACHER_NAME}
+                />
+              )}
+              {tab === 'settings' && <SettingsPage />}
+            </div>
+          )}
         </main>
       </div>
 
-      {cardId && (
-        <StudentCard
-          studentId={cardId}
-          authorName={teacher}
-          onClose={() => setCardId(null)}
-          onChanged={refresh}
-          onDone={showToast}
-          onOperate={setOperateStudent}
-          onEdit={(st) => setFormStudent(st)}
-        />
-      )}
-      {operateStudent && (
+      <StudentDrawer
+        studentId={drawerStudentId}
+        authorName={TEACHER_NAME}
+        onClose={() => setDrawerStudentId(null)}
+        onOperate={(student, initialOpType) => setOperateReq({ student, initialOpType })}
+        onEdit={(st) => setFormReq({ student: st })}
+      />
+
+      <PrizeShopDrawer
+        open={shopOpen}
+        onClose={() => setShopOpen(false)}
+        activeGroupName={activeGroupName}
+        authorName={TEACHER_NAME}
+      />
+
+      {operateReq && (
         <OperationDialog
-          student={operateStudent}
-          authorName={teacher}
-          onClose={() => setOperateStudent(null)}
-          onChanged={refresh}
-          onDone={showToast}
+          student={operateReq.student}
+          initialOpType={operateReq.initialOpType}
+          authorName={TEACHER_NAME}
+          onClose={() => setOperateReq(null)}
         />
       )}
-      {commandOpen && (
-        <CommandMenu
-          onClose={() => setCommandOpen(false)}
-          onPick={(st) => { setCommandOpen(false); setOperateStudent(st); }}
-        />
-      )}
-      {formStudent !== undefined && (
+
+      <CommandMenu
+        open={commandOpen}
+        onClose={() => setCommandOpen(false)}
+        onAccrual={(student) => setOperateReq({ student, initialOpType: 'accrual' })}
+        onWriteOff={(student) => setOperateReq({ student, initialOpType: 'write_off' })}
+        onOpenCard={(student) => openStudentDrawer(student.id)}
+        onSelectGroup={(groupName) => {
+          actions.setSelectedGroup(groupName);
+          setTab('groups');
+          setCommandOpen(false);
+        }}
+        onOpenShop={() => {
+          setCommandOpen(false);
+          openPrizeShop();
+        }}
+      />
+
+      {formReq !== null && (
         <StudentFormDialog
-          student={formStudent}
-          onClose={() => setFormStudent(undefined)}
-          onChanged={refresh}
-          onDone={showToast}
+          student={formReq.student}
+          defaultGroup={formReq.defaultGroup}
+          onClose={() => setFormReq(null)}
         />
       )}
+
       {archiveReq && (
         <ArchiveDialog
           student={archiveReq.student}
           mode={archiveReq.mode}
           onClose={() => setArchiveReq(null)}
-          onChanged={refresh}
-          onDone={showToast}
         />
       )}
 
-      <ToastHost toast={toast} onUndo={handleUndo} onUndoBulk={handleUndoBulk} onClose={closeToast} />
-      <Toaster position="bottom-right" richColors />
+      {importOpen && <ImportStudentsDialog onClose={() => setImportOpen(false)} />}
+
+      <Toaster
+        theme={resolvedTheme}
+        position="top-right"
+        offset={60}
+        richColors
+        style={{ zIndex: 80 }}
+      />
     </div>
   );
 }
 
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AppShell />
+    </ErrorBoundary>
+  );
+}

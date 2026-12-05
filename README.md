@@ -1,32 +1,32 @@
-# React + TypeScript + Vite
+# RobboBank (v0.2.0)
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Локальное десктоп-приложение учёта учебных монет (RobboCoins) для кружка робототехники «Мир Робот».
 
-Currently, two official plugins are available:
+## Стек
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **Desktop & Backend (`src-tauri/`)**: Tauri 2, Rust, `sqlx` 0.8 (SQLite `robbo.db` в `AppData`, WAL + `PRAGMA foreign_keys = ON`), `tokio`, `tauri-plugin-updater`, `tauri-plugin-opener`, `tauri-plugin-process`.
+- **Frontend (`src/`)**: React 19, TypeScript, Tailwind CSS 4, Radix UI (`Dialog`, `Select`, `Popover`), `sonner`, `lucide-react`, `exceljs`.
+- **Тесты и качество**: Vitest + React Testing Library (`jsdom`), `oxlint`, `cargo test`.
 
-## React Compiler
+## Структура проекта
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- `src/pages/` — 5 разделов приложения: `GroupsPage`, `StudentsPage`, `ReasonsPage`, `ReportsPage`, `SettingsPage`.
+- `src/components/` — общие диалоги и UI-примитивы (`ui/`, `OperationDialog`, `BulkOperationBar`, `StudentDrawer`, `CommandMenu`, `ImportStudentsDialog`, `StudentFormDialog`).
+- `src/store/` — `appStore.ts` и `themeStore.ts` (`useSyncExternalStore`).
+- `src/api/` — `client.ts` (IPC `invoke` в Tauri / `memoryBackend.ts` для Vitest и `vite dev`).
+- `src/domain/` — чистая доменная логика (отчёты МСК, CSV, импорт Excel, валидация, `lastBulk`, `updater`).
+- `src-tauri/` — нативный SQLite-слой, миграции схемы (`user_version = 3`), атомарные транзакции, автобэкап при закрытии.
 
-## Expanding the Oxlint configuration
+## Команды разработки
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm install          # установить зависимости
+npm run tauri dev    # запуск настольного окна в dev-режиме
+npm test             # запуск Vitest-тестов
+npm run lint         # проверка oxlint
+npm run build        # проверка TypeScript (tsc -b) + сборка Vite
+npm run tauri build  # сборка RobboBank.exe и установщика
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Инструкция для учителя: [README-УЧИТЕЛЮ.md](README-УЧИТЕЛЮ.md).
+Памятка по запуску и проверке: [START-HERE.md](START-HERE.md).

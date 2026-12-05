@@ -1,37 +1,66 @@
-import { useEffect, useRef, type ReactNode } from 'react';
-import { Modal } from './Modal';
-import { Button } from '../ui/button';
+import { useRef, type ReactNode } from 'react';
+import { Button } from './ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from './ui/dialog';
 
 interface ConfirmDialogProps {
+  open?: boolean;
   title: string;
   body: ReactNode;
   confirmLabel: string;
   danger?: boolean;
+  busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
 
-/**
- * Переиспользуемый confirm поверх Modal + Button.
- * Отмена — первая кнопка в DOM и получает автофокус (безопасный дефолт).
- */
-export function ConfirmDialog({ title, body, confirmLabel, danger, onConfirm, onCancel }: ConfirmDialogProps) {
+export function ConfirmDialog({
+  open = true,
+  title,
+  body,
+  confirmLabel,
+  danger,
+  busy,
+  onConfirm,
+  onCancel,
+}: ConfirmDialogProps) {
   const cancelRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    cancelRef.current?.focus();
-  }, []);
+
   return (
-    <Modal title={title} onClose={onCancel} maxWidth={420}>
-      <div className="text-sm text-[var(--color-fg)]">{body}</div>
-      <div className="mt-3 flex justify-end gap-2">
-        <Button ref={cancelRef} type="button" variant="outline" onClick={onCancel}>
-          Отмена
-        </Button>
-        <Button type="button" variant={danger ? 'destructive' : 'default'} onClick={onConfirm}>
-          {confirmLabel}
-        </Button>
-      </div>
-    </Modal>
+    <Dialog open={open} onOpenChange={(next) => !next && onCancel()}>
+      <DialogContent
+        maxWidth={420}
+        aria-describedby={undefined}
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          cancelRef.current?.focus();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+        </DialogHeader>
+        <div className="text-sm leading-relaxed text-[var(--color-fg)]">{body}</div>
+        <DialogFooter>
+          <Button ref={cancelRef} type="button" variant="outline" onClick={onCancel} disabled={busy}>
+            Отмена
+          </Button>
+          <Button
+            type="button"
+            variant={danger ? 'debit' : 'default'}
+            onClick={onConfirm}
+            disabled={busy}
+          >
+            {busy ? 'Выполнение…' : confirmLabel}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -43,30 +72,46 @@ export interface RestoreCounts {
 interface RestoreConfirmDialogProps {
   fileName: string;
   counts: RestoreCounts | null;
+  busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
 
-/** Общий confirm восстановления из JSON (BackupButtons + ReportsPage). */
-export function RestoreConfirmDialog({ fileName, counts, onConfirm, onCancel }: RestoreConfirmDialogProps) {
+export function RestoreConfirmDialog({
+  fileName,
+  counts,
+  busy,
+  onConfirm,
+  onCancel,
+}: RestoreConfirmDialogProps) {
   return (
-    <ConfirmDialog
-      title="Восстановить копию?"
-      confirmLabel="Восстановить"
-      danger
-      onConfirm={onConfirm}
-      onCancel={onCancel}
-      body={
-        <div className="space-y-1.5">
+    <Dialog open onOpenChange={(next) => !next && onCancel()}>
+      <DialogContent maxWidth={420}>
+        <DialogHeader>
+          <DialogTitle>Восстановить копию?</DialogTitle>
+          <DialogDescription>
+            Текущие данные будут заменены содержимым выбранного файла.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-1.5 rounded-[var(--radius-m)] border border-[var(--color-border-color)] bg-[var(--color-muted)]/50 p-3 text-sm">
           <p className="break-all">
             Файл: <b>{fileName}</b>
           </p>
-          <p className="text-[var(--color-muted-fg)]">
-            {counts ? `Учеников: ${counts.students} · Операций: ${counts.operations}` : 'Не удалось прочитать файл'}
+          <p className="money-num text-[var(--color-muted-fg)]">
+            {counts
+              ? `Учеников: ${counts.students} · Операций: ${counts.operations}`
+              : 'Не удалось прочитать файл'}
           </p>
-          <p>Текущие данные будут заменены.</p>
         </div>
-      }
-    />
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>
+            Отмена
+          </Button>
+          <Button type="button" variant="debit" onClick={onConfirm} disabled={busy}>
+            {busy ? 'Восстановление…' : 'Восстановить'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -8,9 +8,6 @@
   "permissions": [
     "core:default",
     "core:window:allow-destroy",
-    "sql:default",
-    "fs:allow-app-read-recursive",
-    "fs:allow-app-write-recursive",
     "updater:default",
     "process:default",
     "opener:default"

@@ -1,32 +1,27 @@
-# ЗАПУСК-ИНСТРУКЦИЯ (fallback, пока нет exe)
+# ЗАПУСК И ПРОВЕРКА (RobboBank v0.2.0)
 
-Если файл `RobboBank.exe` уже собран — запускайте его двойным кликом и дальше читайте `README-УЧИТЕЛЮ.md`.
-Если exe нет на этой машине — запуск через Node (2 минуты настройки, один раз):
+Для повседневной работы запускайте собранное десктоп-приложение **`RobboBank.exe`** — подробная памятка в [README-УЧИТЕЛЮ.md](README-УЧИТЕЛЮ.md).
 
-## 1. Установить Node LTS (один раз)
-1. Открыть https://nodejs.org
-2. Скачать LTS (долгосрочная поддержка) для Windows x64, установить «Далее-Далее».
-3. Проверить: открыть PowerShell и выполнить `node --version` (должно показать v22/v24).
+## Запуск из исходников (для разработки и сборки)
 
-## 2. Первый запуск банка
-1. Распаковать папку `robbo-bank-local` (в ней должны быть `package.json`, `src`, `dist`).
-2. Двойной клик по `start-bank.bat`:
-   - при первом запуске сам сделает `npm i`;
-   - запустит dev-сервер на http://localhost:1420;
-   - сам откроет браузер.
-3. Если браузер не открылся — вручную открыть http://localhost:1420
+Требуются Node.js LTS (v20+) и Rust (`cargo`).
 
-## Ручной вариант (без bat)
+```bash
+npm install
+npm run tauri dev
 ```
-npm i
-npm run dev -- --port 1420
+
+## Сборка установщика / exe
+
+```bash
+npm run tauri build
 ```
-Открыть http://localhost:1420
 
-## 3. Готовая сборка без сервера
-Папка `dist/` уже собрана (`npm run build`).
-Можно показать её через любой статический сервер, но для учителя проще `start-bank.bat` выше.
+## Проверка перед релизом
 
-## 4. Проверка что всё живо
-- `npm test` → 16 файлов / 209 тестов, все зелёные (число растёт с версиями).
-- `npm run build` → `dist/index.html` + `dist/assets/*` обновляются без ошибок TypeScript.
+```bash
+npm test                                  # Vitest (домен, memoryBackend, capabilities, UI)
+npm run lint                              # oxlint (0 предупреждений)
+npm run build                             # tsc -b + vite build
+cd src-tauri && cargo test && cargo check # Rust-инварианты и миграции SQLite
+```

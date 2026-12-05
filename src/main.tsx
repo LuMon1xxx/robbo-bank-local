@@ -1,28 +1,18 @@
-import { StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
-import './index.css'
-import App from './App.tsx'
-import { bootStorage } from './lib/tauriBootstrap'
-import { setupAutoBackupOnExit } from './lib/autoBackup'
-import { initPalette } from './lib/palette'
-import { initAppearance } from './lib/appearance'
-import { initTheme } from './components/ThemeToggle'
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import './index.css';
+import App from './App.tsx';
+import { appStore } from './store/appStore';
+import { initThemeStore } from './store/themeStore';
 
-// Тема/палитра/appearance — до первого рендера (как в оригинале),
-// чтобы не мигать дефолтной темой.
-initTheme()
-initPalette()
-initAppearance()
+initThemeStore();
 
-// WP1: хранилище (SQLite-файл в Tauri, иначе localStorage) — ДО render,
-// чтобы первый рендер читал уже смерженное состояние.
-await bootStorage()
-
-// П.2: silent-автобэкап при выходе (только в Tauri; в браузере no-op).
-setupAutoBackupOnExit()
+await appStore.hydrate().catch(() => {
+  // AppShell renders a retry UI if hydration fails
+});
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
   </StrictMode>,
-)
+);
